@@ -48,6 +48,14 @@ def load_config(path=None):
     # 依 Jamf 使用者名稱（或裝置名稱）裡的代號分車
     CARTS = [(c["prefix"].upper(), c["label"], c.get("kind", "student")) for c in CFG.get("carts", [])]
     OTHER = CFG.get("otherLabel", "其他")
+    # 選用：裝置名稱有固定格式時（例如 iPad-A01），用正規表示式直接取出車的代號和格號
+    global NAME_RE, TEACHER_RE, EXCLUDE_NAMES, EXCLUDE_CARTS
+    naming = CFG.get("naming", {})
+    NAME_RE = re.compile(naming["devicePattern"], re.I) if naming.get("devicePattern") else None
+    TEACHER_RE = re.compile(naming["teacherUserPattern"], re.I) if naming.get("teacherUserPattern") else None
+    ex = CFG.get("exclude", {})
+    EXCLUDE_NAMES = {n.upper() for n in ex.get("names", [])}
+    EXCLUDE_CARTS = {c.upper() for c in ex.get("carts", [])}
     return CFG
 
 
@@ -138,6 +146,16 @@ def iso(t):
 
 
 def classify(username: str, name: str):
+    if NAME_RE:
+        m = NAME_RE.search(name or "")
+        if m:
+            prefix, slot = m.group(1).upper(), int(m.group(2))
+            for p, label, kind in CARTS:
+                if p == prefix:
+                    if TEACHER_RE and TEACHER_RE.search(username or ""):
+                        kind = "teacher"
+                    return p, label, kind, slot
+            return "OTHER", OTHER, "other", slot
     for key in (username, name):
         key = (key or "").upper()
         for prefix, label, kind in CARTS:
@@ -145,6 +163,15 @@ def classify(username: str, name: str):
                 m = re.search(r"-(\d+)\s*$", key)
                 return prefix, label, kind, (int(m.group(1)) if m else None)
     return "OTHER", OTHER, "other", None
+
+
+def is_excluded(name: str):
+    """config.json 的 exclude：不監測的平板，不顯示、不判斷、不送指令。"""
+    n = (name or "").upper()
+    if n in EXCLUDE_NAMES:
+        return True
+    m = NAME_RE.search(name or "") if NAME_RE else None
+    return bool(m and m.group(1).upper() in EXCLUDE_CARTS)
 
 
 def is_night(t: dt.datetime):
@@ -184,6 +211,8 @@ def build(devs, prev, now):
         did = str(x.get("mobileDeviceId"))
         name = g.get("displayName") or ""
         user = ul.get("username") or ""
+        if is_excluded(name):
+            continue
         cart, cart_label, kind, slot = classify(user, name)
         bat = h.get("batteryLevel")
         rep = parse_time(g.get("lastInventoryUpdateDate"))
@@ -344,7 +373,8 @@ def main():
             # 「請平板回報」照設定的間隔送（預設 30 分鐘；排程每 30 分鐘跑一次，所以每次都會送）；
             # 留 5 分鐘緩衝，避免排程時間些微提早造成整整跳過一輪
             if last_cmd is None or (now - last_cmd).total_seconds() >= (interval - 5) * 60:
-                ids = ",".join(str(d["mobileDeviceId"]) for d in devs if (d.get("general") or {}).get("managed"))
+                ids = ",".join(str(d["mobileDeviceId"]) for d in devs if (d.get("general") or {}).get("managed")
+                               and not is_excluded((d.get("general") or {}).get("displayName")))
                 try:
                     jamf.post(f"/JSSResource/mobiledevicecommands/command/UpdateInventory/id/{ids}", raw=True)
                     last_cmd = now

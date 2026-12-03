@@ -1,8 +1,8 @@
 {
-  "_說明": "其他學校要改成自己的版本，只要改這個檔。改完推上 GitHub 就會自動套用。",
+  "_說明": "大忠國小版設定。改完推上 GitHub 就會自動套用。",
   "school": {
-    "shortName": "石門國小",
-    "fullName": "桃園市龍潭區石門國民小學",
+    "shortName": "大忠國小",
+    "fullName": "桃園市八德區大忠國民小學",
     "team": "資訊組"
   },
   "thresholds": {
@@ -11,24 +11,105 @@
     "nightFull": 80,
     "staleHours": 72
   },
+  "_night說明": "大忠的充電車 18:30–06:40 斷電，所以「半夜」設在斷電期間：18:30 以後到隔天 7:30 前回報的電量，代表前一天充到多少（6:40 通電時平板常會一起回報一次）。",
   "night": {
-    "start": "00:00",
+    "start": "19:00",
     "end": "07:30"
   },
   "utcOffsetHours": 8,
   "historyDays": 14,
-  "_carts說明": "依 Jamf「使用者名稱」或「裝置名稱」裡的代號分車。prefix 要出現在名稱開頭或前後有 - _，例如 STU3-12、SMES-STU3-12；最後一段數字會當成車上的格號。kind：student 會列入待檢查與推播，teacher 只顯示。",
+  "_naming說明": "裝置名稱 iPad-A01 → A 車 1 號；使用者名稱 Djes_tA 這種（多一個 t）是老師機。",
+  "naming": {
+    "devicePattern": "^iPad-([A-Z])(\\d+)$",
+    "teacherUserPattern": "^Djes_t"
+  },
+  "_exclude說明": "不監測的清單（目前沒有）。Jamf 裡還在的平板都要監測；從 Jamf 刪除的平板，下一次更新就會自動從網頁消失，不用改這裡。",
+  "exclude": {
+    "carts": [],
+    "names": []
+  },
+  "_carts說明": "prefix 是裝置名稱 iPad- 後面的字母。kind：student 會列入待檢查與推播，teacher 只顯示。",
   "carts": [
-    { "prefix": "STU1", "label": "1、2 年級車", "kind": "student" },
-    { "prefix": "STU3", "label": "3 年級車", "kind": "student" },
-    { "prefix": "STU4", "label": "4 年級車", "kind": "student" },
-    { "prefix": "STU5", "label": "5 年級車", "kind": "student" },
-    { "prefix": "STU6", "label": "6 年級車", "kind": "student" },
-    { "prefix": "STU7", "label": "第七車（2024 新增）", "kind": "student" },
-    { "prefix": "ENG1", "label": "英文 1 車", "kind": "student" },
-    { "prefix": "ENG2", "label": "英文 2 車", "kind": "student" },
-    { "prefix": "ENG3", "label": "英文 3 車", "kind": "student" },
-    { "prefix": "TEA", "label": "老師機", "kind": "teacher" }
+    {
+      "prefix": "A",
+      "label": "A 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "B",
+      "label": "B 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "C",
+      "label": "C 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "D",
+      "label": "D 車（舊 iPad，即將淘汰）",
+      "kind": "student"
+    },
+    {
+      "prefix": "E",
+      "label": "E 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "F",
+      "label": "F 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "G",
+      "label": "G 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "H",
+      "label": "H 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "I",
+      "label": "I 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "J",
+      "label": "J 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "K",
+      "label": "K 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "L",
+      "label": "L 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "M",
+      "label": "M 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "N",
+      "label": "N 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "O",
+      "label": "O 車",
+      "kind": "student"
+    },
+    {
+      "prefix": "P",
+      "label": "P 車",
+      "kind": "student"
+    }
   ],
   "otherLabel": "其他"
 }

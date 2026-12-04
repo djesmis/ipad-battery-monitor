@@ -1,13 +1,13 @@
 (() => {
   'use strict';
   const $ = (s) => document.querySelector(s);
-  const DONE_KEY = 'ipadBatt.done.v1';
+  const DONE_KEY = 'ipadBatt.done.v2';
   const PREF_KEY = 'ipadBatt.pref.v1';
   const NOTE_KEY = 'ipadBatt.noteKey.v1';
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz6'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz7'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -79,8 +79,22 @@
     return m && Number(m[2]) === d.slot ? `${Number(m[1])}-${String(d.slot).padStart(2, '0')}` : String(d.slot).padStart(2, '0');
   };
   const where = (d) => d.kind === 'other' ? d.name : `${d.cartLabel}${d.slot != null ? ` ${slotNo(d)} 號` : ''}`;
-  const doneKey = (d) => `${d.id}@${d.reportedAt}`;
-  const isDone = (d) => !!done[doneKey(d)];
+  // 「已檢查」：記下打勾當時的問題。平板之後再回報不會取消；
+  // 只有出現打勾時沒有的新問題、換了一個晚上（半夜沒充飽是另一晚的），或過了下一次斷電（18:30）才重新列出
+  const probFlags = (d) => d.flags.filter((f) => PROBLEM.includes(f) || f === 'stale').sort();
+  function lastPowerOff() {
+    const off = (data && data.thresholds.power && data.thresholds.power.off) || '18:30';
+    const [h, m] = off.split(':').map(Number);
+    const t = new Date(); t.setHours(h, m, 0, 0);
+    if (t > new Date()) t.setDate(t.getDate() - 1);
+    return t.getTime();
+  }
+  function isDone(d) {
+    const r = done[d.id];
+    if (!r || r.t < lastPowerOff()) return false;
+    if ((d.nightOf || '') !== (r.n || '') && d.flags.includes('night')) return false;
+    return probFlags(d).every((f) => r.f.includes(f));
+  }
   // 待檢查卡片：電量還夠、只是半夜沒充飽的，改用紫色（跟「半夜沒充飽」標籤同色），避免綠色被誤會成沒問題
   const todoColor = (d) => (color(d) === 'var(--ok)' && d.flags.includes('night') ? 'var(--night)' : color(d));
   const batt = (d, c = color(d)) => `<span class="batt" style="--c:${c};--p:${d.battery ?? 0}"><span>${d.battery ?? '?'}%</span></span>`;
@@ -98,9 +112,9 @@
       if (!res.ok) throw new Error(res.status);
       data = await res.json();
       dataReadFailed = false;
-      // 清掉已經不存在的打勾紀錄（平板回報新電量後，舊的勾自動失效）
-      const valid = new Set(data.devices.map(doneKey));
-      done = Object.fromEntries(Object.entries(done).filter(([k]) => valid.has(k)));
+      // 清掉過期的打勾紀錄（上一次斷電前打的，或平板已從 Jamf 刪除）
+      const cut = lastPowerOff(), ids = new Set(data.devices.map((d) => d.id));
+      done = Object.fromEntries(Object.entries(done).filter(([k, r]) => ids.has(k) && r && r.t >= cut));
       save(DONE_KEY, done);
       render();
       loadNotes();
@@ -403,7 +417,7 @@
   document.addEventListener('change', (e) => {
     const id = e.target.dataset?.done; if (!id) return;
     const d = data.devices.find((x) => x.id === id);
-    if (e.target.checked) done[doneKey(d)] = Date.now(); else delete done[doneKey(d)];
+    if (e.target.checked) done[d.id] = { t: Date.now(), f: probFlags(d), n: d.nightOf || '' }; else delete done[d.id];
     save(DONE_KEY, done); renderTodo();
   });
   $('#detail').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });

@@ -33,7 +33,7 @@
   "_notes說明": "維修備註：在網頁的平板詳細資料裡直接寫。apiUrl 填「平板維修備註簿」Apps Script 的網頁應用程式網址（gas/notes.gs），editUrl 填試算表網址（網頁上「開啟試算表」連結用，可留空）。試算表不用公開分享。",
   "notes": {
     "apiUrl": "https://script.google.com/macros/s/AKfycbxLagTQbOP25LPxG4lqBd78nQhDYzzhQs329Z8UlOUBUuGGrOSIuA4Iga7D_5b8NLy6/exec",
-    "editUrl": ""
+    "editUrl": "https://docs.google.com/spreadsheets/d/1uQzQbQatb5-SQ3N5yNebJUGzgjzRb0fJ291i3_y1IvU/edit"
   },
   "utcOffsetHours": 8,
   "historyDays": 14,

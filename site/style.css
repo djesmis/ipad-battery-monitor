@@ -101,6 +101,9 @@ main { padding: clamp(18px, 2.4vw, 32px) 0 48px; display: grid; gap: clamp(16px,
 
 /* ── 要檢查的平板 ──────────────────────────────────────── */
 .todo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px; }
+.todo-cart { grid-column: 1 / -1; margin: 10px 0 -2px; font-size: 1.05rem; color: var(--board); display: flex; align-items: baseline; gap: 10px; border-bottom: 2px solid var(--line); padding-bottom: 4px; }
+.todo-cart:first-child { margin-top: 0; }
+.todo-cart small { font-size: 13px; font-weight: 400; color: var(--muted); }
 .todo {
   display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center;
   border: 1px solid var(--line); border-left: 6px solid var(--c); border-radius: 14px; padding: 14px 16px; background: var(--card);

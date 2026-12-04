@@ -7,7 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz7'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz8'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -150,7 +150,12 @@
     return data.devices
       .filter((d) => (d.kind === 'student' || (pref.showTeacher && d.kind === 'teacher')))
       .filter((d) => !d.flags.includes('stale') && d.flags.some((f) => PROBLEM.includes(f)))
-      .sort((a, b) => (isDone(a) - isDone(b)) || ((b.flags.includes('critical') || b.flags.includes('persist')) - (a.flags.includes('critical') || a.flags.includes('persist'))) || (a.battery - b.battery));
+      .sort(byCart);
+  }
+  // 依 config.json 的車子順序（A、B、C…），車內依格號；「其他」排最後
+  function byCart(a, b) {
+    const ia = data.carts.indexOf(a.cartLabel), ib = data.carts.indexOf(b.cartLabel);
+    return ((ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib)) || ((a.slot ?? 999) - (b.slot ?? 999)) || String(a.name).localeCompare(String(b.name));
   }
 
   function renderTiles() {
@@ -173,7 +178,14 @@
     let items = todoItems();
     const allCount = items.length;
     if (pref.hideDone) items = items.filter((d) => !isDone(d));
-    $('#todoList').innerHTML = items.length ? items.map((d) => `
+    let lastCart = null;
+    const head = (d) => {
+      if (d.cartLabel === lastCart) return '';
+      lastCart = d.cartLabel;
+      const list = items.filter((x) => x.cartLabel === d.cartLabel), left = list.filter((x) => !isDone(x)).length;
+      return `<h3 class="todo-cart">${esc(d.cartLabel || '其他')}<small>${list.length} 台${left < list.length ? `・還有 ${left} 台沒檢查` : ''}</small></h3>`;
+    };
+    $('#todoList').innerHTML = items.length ? items.map((d) => `${head(d)}
       <div class="todo ${isDone(d) ? 'done' : ''}" style="--c:${todoColor(d)}">
         ${batt(d, todoColor(d))}
         <button class="open" data-id="${d.id}" type="button">

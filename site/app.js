@@ -3,20 +3,30 @@
   const $ = (s) => document.querySelector(s);
   const DONE_KEY = 'ipadBatt.done.v1';
   const PREF_KEY = 'ipadBatt.pref.v1';
+  const NOTE_KEY = 'ipadBatt.noteKey.v1';
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz2'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz4'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
     night: { t: '半夜沒充飽', c: 'var(--night)' },
     persist: { t: '連續低電量', c: 'var(--crit)' },
     stale: { t: '很久沒回報', c: 'var(--stale)' },
+    nightDrain: { t: '夜間耗電', c: 'var(--drain)' },
+    fastDrain: { t: '白天耗電快', c: 'var(--low)' },
+    batteryWatch: { t: '電池觀察', c: 'var(--watch)' },
   };
-  const PROBLEM = ['critical', 'low', 'night', 'persist'];
+  const PROBLEM = ['critical', 'low', 'night', 'persist', 'nightDrain'];
   let data = null;
   let dataReadFailed = false;
+  // 維修備註：網頁直接透過 Apps Script 讀寫試算表；要有管理碼才看得到
+  let noteKey = load(NOTE_KEY, '');
+  let liveNotes = null; // null = 還沒讀到
+  let notesState = ''; // '' | 'loading' | 'error'
+  const NOTE_DONE = new Set(['已處理', '完成', '已完成', '結案']);
+  const NOTE_TYPES = ['夜間耗電', '電池', '充電', '螢幕', '其他'];
   let done = load(DONE_KEY, {});
   const pref = Object.assign({ showTeacher: false, hideDone: false }, load(PREF_KEY, {}));
 
@@ -44,6 +54,24 @@
     if (!iso) return '—';
     return new Date(iso).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   }
+  const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
+  const md = (s) => (s ? s.slice(5).replace('-', '/') : '');
+  // 依據：為什麼被標記（顯示在待檢查卡片、詳細視窗、巡車單）
+  function evidence(d) {
+    const out = [];
+    if (d.nightFirst) out.push(`斷電後第一次回報 ${when(d.nightFirst[0])} ${d.nightFirst[1]}%${d.nightRecovered ? `（${hhmm(d.nightRecovered[0])} 已回升到 ${d.nightRecovered[1]}%）` : ''}`);
+    if (d.nightDrain) out.push(`斷電期間 ${hhmm(d.nightDrain[0])} ${d.nightDrain[1]}% → ${hhmm(d.nightDrain[2])} ${d.nightDrain[3]}%`);
+    if (d.flags.includes('fastDrain') && d.drainPair) out.push(`今天 ${hhmm(d.drainPair[0])} ${d.drainPair[1]}% → ${hhmm(d.drainPair[2])} ${d.drainPair[3]}%，每小時掉 ${d.drainToday}%${d.drainCartMedian != null ? `（同車一般 ${d.drainCartMedian}%）` : ''}`);
+    return out;
+  }
+  // 「平板」欄寫 iPad-A07、A07、A7、A車7號都算同一台
+  const noteKeyOf = (name) => {
+    const m = /^\s*(?:ipad\s*-?\s*)?([a-z])\s*車?\s*-?\s*0*(\d{1,2})\s*號?\s*$/i.exec(name || '');
+    return m ? `IPAD-${m[1].toUpperCase()}${String(Number(m[2])).padStart(2, '0')}` : String(name || '').trim().toUpperCase();
+  };
+  const notesOf = (d) => (liveNotes ? liveNotes.filter((n) => noteKeyOf(n.name) === noteKeyOf(d.name)) : (d.notes || []));
+  const openNotesOf = (d) => notesOf(d).filter((n) => !NOTE_DONE.has(n.status));
+  const noteMark = (d) => (openNotesOf(d).length ? '<span class="note-mark" title="有還沒處理完的維修備註">📝</span>' : '');
   // 格號：名稱最後是「數字-數字」時（例：TEA-1-30）顯示 1-30，避免幾台都顯示成 30 分不出來
   const slotNo = (d) => {
     if (d.slot == null) return '—';
@@ -75,6 +103,7 @@
       done = Object.fromEntries(Object.entries(done).filter(([k]) => valid.has(k)));
       save(DONE_KEY, done);
       render();
+      loadNotes();
       return true;
     } catch (e) {
       dataReadFailed = true;
@@ -91,7 +120,8 @@
     if (sc.shortName) document.title = `iPad 電量監控站｜${sc.shortName}${sc.team || ''}`;
     const hm = (s) => (s ? s.replace(/^0(\d):/, '$1:') : s);
     const v = { low: th.low, critical: th.critical, lowMinus1: th.low - 1, nightFull: th.nightFull,
-      staleDays: Math.round(th.staleHours / 24), nightStart: hm(th.nightStart), nightEnd: hm(th.nightEnd) };
+      staleDays: Math.round(th.staleHours / 24), nightStart: hm(th.nightStart), nightEnd: hm(th.nightEnd),
+      nightDrain: th.nightDrain ?? 10, fastDrain: th.fastDrainPerHour ?? 20 };
     document.querySelectorAll('[data-t]').forEach((el) => { if (v[el.dataset.t] != null) el.textContent = v[el.dataset.t]; });
   }
 
@@ -111,12 +141,11 @@
 
   function renderTiles() {
     const s = data.summary, th = data.thresholds;
-    const lowAll = data.devices.filter((d) => d.battery != null && d.battery < data.thresholds.low && !d.flags.includes('stale')).length;
     const tiles = [
       { n: s.needCheck, l: '學生機要檢查', sub: '充電車上電量有狀況', c: 'var(--brand)', go: '#todo' },
-      { n: data.devices.filter((d) => d.kind === 'student' && d.flags.includes('critical') && !d.flags.includes('stale')).length, l: `學生機低於 ${th.critical}%`, sub: '最優先處理', c: 'var(--crit)', go: '#todo' },
-      { n: data.devices.filter((d) => d.flags.includes('night')).length, l: '半夜沒充飽', sub: `${nightRange()} 回報不到 ${th.nightFull}%`, c: 'var(--night)', go: '#todo' },
-      { n: lowAll, l: `全校低於 ${th.low}%`, sub: `含老師機・共 ${s.total} 台`, c: 'var(--low)', go: '#carts' },
+      { n: data.devices.filter((d) => d.flags.includes('night')).length, l: '半夜沒充飽', sub: `${nightRange()} 第一筆不到 ${th.nightFull}%`, c: 'var(--night)', go: '#todo' },
+      { n: s.nightDrain || 0, l: '夜間耗電', sub: `斷電期間掉超過 ${th.nightDrain ?? 10}%`, c: 'var(--drain)', go: '#todo' },
+      { n: (s.fastDrain || 0) + (s.batteryWatch || 0), l: '耗電觀察', sub: `白天耗電快 ${s.fastDrain || 0}・電池觀察 ${s.batteryWatch || 0}`, c: 'var(--watch)', go: '#usage' },
       { n: s.stale, l: `${staleDays()} 天以上沒回報`, sub: '電量資料已過期', c: 'var(--stale)', go: '#staleList' },
     ];
     $('#tiles').innerHTML = tiles.map((t, i) => `<button class="tile" data-go="${t.go}" style="--c:${t.c}"><div class="num">${t.n}</div><div class="lbl">${t.l}</div><small>${t.sub}</small></button>`).join('');
@@ -134,8 +163,9 @@
       <div class="todo ${isDone(d) ? 'done' : ''}" style="--c:${todoColor(d)}">
         ${batt(d, todoColor(d))}
         <button class="open" data-id="${d.id}" type="button">
-          <div class="where">${esc(where(d))}</div>
+          <div class="where">${esc(where(d))}${noteMark(d)}</div>
           <div class="meta">${esc(d.name)}・${ago(d.reportedAt)}回報${d.trend != null && d.trend !== 0 ? `・比上次${d.trend > 0 ? '多' : '少'} ${Math.abs(d.trend)}%` : ''}</div>
+          ${evidence(d).map((e) => `<div class="meta evid">${esc(e)}</div>`).join('')}
           <div class="tags">${tags(d)}</div>
         </button>
         <label class="done-box"><input type="checkbox" data-done="${d.id}" ${isDone(d) ? 'checked' : ''}>已檢查</label>
@@ -154,12 +184,53 @@
       const list = groups.get(k).sort((a, b) => (a.slot ?? 999) - (b.slot ?? 999) || a.name.localeCompare(b.name));
       const bad = list.filter((d) => !d.flags.includes('stale') && d.flags.some((f) => PROBLEM.includes(f))).length;
       const stale = list.filter((d) => d.flags.includes('stale')).length;
+      const usage = cartUsage(list);
       return `<div class="cart"><div class="cart-head"><h3>${esc(k)}</h3>
-        <span class="sum">${list.length} 台${bad ? `・<b>${bad} 台要注意</b>` : (stale ? '' : '・正常')}${stale ? `・${stale} 台沒回報` : ''}</span></div>
+        <span class="sum">${list.length} 台${bad ? `・<b>${bad} 台要注意</b>` : (stale ? '' : '・正常')}${stale ? `・${stale} 台沒回報` : ''}${usage != null ? `・今天每小時耗電約 ${usage}%` : ''}</span></div>
         <div class="slots">${list.map((d) => `<button class="slot ${d.flags.includes('stale') ? 'stale' : ''} ${!d.flags.includes('stale') && d.flags.some((f) => PROBLEM.includes(f)) ? 'flag' : ''}"
           style="--c:${color(d)};--p:${d.battery ?? 0};--o:${d.flags.includes('night') || d.flags.includes('persist') ? 'var(--night)' : color(d)}" data-id="${d.id}" type="button" title="${esc(d.name)}：${d.battery ?? '?'}%（${ago(d.reportedAt)}回報）">
-          <span class="n">${slotNo(d)}</span><span class="v">${d.battery ?? '?'}</span></button>`).join('')}</div></div>`;
+          <span class="n">${slotNo(d)}</span><span class="v">${d.battery ?? '?'}</span>${noteMark(d)}</button>`).join('')}</div></div>`;
     }).join('');
+  }
+
+  // 一台車今天白天的耗電（每小時 %）中位數，當作使用量
+  function cartUsage(list) {
+    const r = list.map((d) => d.drainToday).filter((x) => x != null).sort((a, b) => a - b);
+    return r.length >= 3 ? r[Math.floor(r.length / 2)] : null;
+  }
+  function renderUsage() {
+    const th = data.thresholds;
+    const sortCart = (a, b) => (data.carts.indexOf(a.cartLabel) - data.carts.indexOf(b.cartLabel)) || ((a.slot ?? 999) - (b.slot ?? 999));
+    const fast = data.devices.filter((d) => d.flags.includes('fastDrain')).sort(sortCart);
+    const watch = data.devices.filter((d) => d.flags.includes('batteryWatch')).sort(sortCart);
+    const noted = data.devices.filter((d) => openNotesOf(d).length).sort(sortCart);
+    const known = new Set(data.devices.map((d) => noteKeyOf(d.name)));
+    const loose = (liveNotes || []).filter((n) => !NOTE_DONE.has(n.status) && !known.has(noteKeyOf(n.name)));
+    const item = (d, sub) => `<button class="usage-item" data-id="${d.id}" type="button"><b>${esc(where(d))}</b>${noteMark(d)}<small>${esc(sub)}</small></button>`;
+    const groups = new Map();
+    for (const d of data.devices) { if (d.kind === 'other') continue; if (!groups.has(d.cartLabel)) groups.set(d.cartLabel, []); groups.get(d.cartLabel).push(d); }
+    const bars = [...groups.entries()].sort((a, b) => data.carts.indexOf(a[0]) - data.carts.indexOf(b[0]))
+      .map(([label, list]) => [label, cartUsage(list)]).filter(([, u]) => u != null);
+    const sheetLink = data.notesEditUrl ? `<a class="quiet-link" href="${esc(data.notesEditUrl)}" target="_blank" rel="noopener">在試算表看全部備註</a>` : '';
+    let btn = '';
+    if (!data.notesApi) btn = '<span class="hint">維修備註還沒設定（config.json 的 notes.apiUrl）</span>';
+    else if (!noteKey) btn = `<p class="hint">點任何一台平板就能在詳細資料裡寫備註。先輸入管理碼才看得到備註：</p>${unlockForm()}`;
+    else if (notesState === 'error') btn = '<span class="hint">暫時讀不到維修備註，稍後會自動再試。</span>';
+    else btn = `<span class="hint">點任何一台平板，就能在詳細資料裡新增、處理或刪除備註。</span>${sheetLink}`;
+    $('#usageBody').innerHTML = `
+      <div class="usage-actions">${btn}</div>
+      <h3 class="usage-h">今天白天耗電異常（${fast.length} 台）</h3>
+      <p class="hint">每小時掉超過 ${th.fastDrainPerHour ?? 20}%，而且是同車其他平板的 2 倍以上。整車都掉很快通常是那堂課用了相機、影片等吃電的 App，不算異常。</p>
+      <div class="usage-list">${fast.length ? fast.map((d) => item(d, `每小時掉 ${d.drainToday}%${d.drainCartMedian != null ? `・同車一般 ${d.drainCartMedian}%` : ''}`)).join('') : '<div class="empty">今天沒有耗電異常的平板 👍</div>'}</div>
+      <h3 class="usage-h">電池觀察名單（${watch.length} 台）</h3>
+      <p class="hint">近 60 天內有 2 天以上白天耗電異常，電池可能老化。可以點平板寫維修備註，學期末報修或汰換時參考。</p>
+      <div class="usage-list">${watch.length ? watch.map((d) => item(d, `異常日期：${(d.events?.fast || []).map(md).join('、')}`)).join('') : '<div class="empty">目前沒有需要觀察的平板</div>'}</div>
+      ${noted.length ? `<h3 class="usage-h">還沒處理完的維修備註（${noted.length} 台）</h3>
+      <div class="usage-list">${noted.map((d) => item(d, openNotesOf(d).map((n) => `${n.type ? `［${n.type}］` : ''}${n.text}${n.status ? `（${n.status}）` : ''}`).join('；'))).join('')}</div>` : ''}
+      ${loose.length ? `<h3 class="usage-h">其他備註（沒有對到平板）</h3>
+      <div class="usage-list">${loose.map((n) => `<div class="usage-item static"><b>${esc(n.name || '—')}</b><small>${esc(`${n.type ? `［${n.type}］` : ''}${n.text}${n.status ? `（${n.status}）` : ''}`)}</small></div>`).join('')}</div>` : ''}
+      ${bars.length ? `<h3 class="usage-h">今天各車使用量（每小時平均耗電）</h3>
+      <div class="usage-bars">${bars.map(([label, u]) => `<div class="ub"><span>${esc(label)}</span><i style="--w:${Math.min(100, u * 3)}%"></i><b>${u}%</b></div>`).join('')}</div>` : ''}`;
   }
 
   function renderStale() {
@@ -197,15 +268,97 @@
 
   function advice(d) {
     if (d.flags.includes('stale')) return `這台超過 ${staleDays()} 天沒回報，電量是舊資料。請找到平板，接上充電線開機並連上 Wi-Fi，回報後就會更新。`;
+    if (d.flags.includes('nightDrain')) return '充電車斷電期間電量一直往下掉，多半是螢幕沒有自動鎖定，或開著影片、直播（例如 Safari 的 YouTube）。請關掉開著的 App，並確認「設定 → 螢幕顯示與亮度 → 自動鎖定」有開啟。';
     if (d.flags.includes('night')) return '這台半夜回報時電量未達門檻。若當時放在充電車上，請檢查充電線、接頭及插座，也可以換一條線試試看。';
     if (d.flags.includes('persist')) return `連續兩次回報都低於 ${data.thresholds.low}% 而且沒有明顯回升。若已放回充電車，請檢查充電線是否插好、線材是否損壞。`;
     if (d.flags.includes('critical')) return '電量非常低，下一堂課可能撐不住。如果它現在在充電車上，請確認充電線有插好（螢幕應該會出現充電閃電符號）。';
+    if (d.flags.includes('batteryWatch')) return '近 60 天內有 2 天以上白天耗電明顯比同車其他平板快，電池可能老化。建議在下方寫維修備註，持續觀察或報修。';
+    if (d.flags.includes('fastDrain')) return '今天白天耗電明顯比同車其他平板快。偶爾一次可能是那堂課的用法；如果之後又發生，就會列入電池觀察名單。';
     if (d.flags.includes('low')) return '電量偏低。如果剛下課才放回車上是正常的；若放回車上好幾個小時還是偏低，就要檢查充電線。';
     return '電量正常 👍';
   }
 
-  function openDetail(id) {
+  function unlockForm() {
+    return `<form class="unlock-form" autocomplete="off"><input name="key" type="password" placeholder="管理碼" aria-label="管理碼" required>
+      <button class="btn" type="submit">解鎖備註</button></form>`;
+  }
+  function defaultType(d) {
+    if (d.flags.includes('nightDrain')) return '夜間耗電';
+    if (d.flags.includes('batteryWatch') || d.flags.includes('fastDrain')) return '電池';
+    if (['night', 'persist', 'critical', 'low'].some((f) => d.flags.includes(f))) return '充電';
+    return '其他';
+  }
+  function noteRow(n) {
+    const doneN = NOTE_DONE.has(n.status);
+    const meta = [n.date, n.type, n.status || '處理中'].filter(Boolean).map(esc).join('　');
+    const act = liveNotes && n.id ? `<div class="nb-act">
+        ${doneN ? `<button type="button" class="nb-btn" data-note-act="status" data-note-id="${esc(n.id)}" data-v="處理中">改回處理中</button>`
+          : `<button type="button" class="nb-btn ok" data-note-act="status" data-note-id="${esc(n.id)}" data-v="已處理">✓ 已處理</button>`}
+        <button type="button" class="nb-btn del" data-note-act="delete" data-note-id="${esc(n.id)}">刪除</button></div>` : '';
+    return `<div class="nb-item${doneN ? ' is-done' : ''}"><div class="nb-text"><small>${meta}</small>${esc(n.text)}</div>${act}</div>`;
+  }
+  function notesBox(d) {
+    const all = notesOf(d).slice().reverse();
+    const open = all.filter((n) => !NOTE_DONE.has(n.status)), closed = all.filter((n) => NOTE_DONE.has(n.status));
+    if (!data.notesApi) {
+      return open.length ? `<section class="notes-box"><div class="nb-head"><b>📝 維修備註</b></div>${open.map(noteRow).join('')}</section>` : '';
+    }
+    if (!noteKey) {
+      return `<section class="notes-box locked"><div class="nb-head"><b>📝 維修備註</b></div>
+        <p class="hint">輸入管理碼後，就能在這裡寫這台的備註（這台電腦或手機會記住，下次不用再輸入）。</p>${unlockForm()}</section>`;
+    }
+    const body = liveNotes == null
+      ? `<p class="hint">${notesState === 'error' ? '暫時讀不到維修備註，請稍後再試。' : '正在讀取備註…'}</p>`
+      : `${open.length ? open.map(noteRow).join('') : '<p class="hint">這台目前沒有待處理的備註。</p>'}
+        ${closed.length ? `<details class="nb-closed"><summary>已處理 ${closed.length} 筆</summary>${closed.map(noteRow).join('')}</details>` : ''}`;
+    const dt = defaultType(d);
+    return `<section class="notes-box"><div class="nb-head"><b>📝 維修備註</b>
+        ${data.notesEditUrl ? `<a class="quiet-link" href="${esc(data.notesEditUrl)}" target="_blank" rel="noopener">開啟試算表</a>` : ''}</div>
+      ${body}
+      <form class="nb-form" data-note-for="${esc(d.id)}" autocomplete="off">
+        <select name="type" aria-label="類型">${NOTE_TYPES.map((t) => `<option${t === dt ? ' selected' : ''}>${t}</option>`).join('')}</select>
+        <input name="text" maxlength="500" required placeholder="發生什麼事、怎麼處理的" aria-label="備註內容">
+        <select name="status" aria-label="狀態"><option>處理中</option><option>觀察中</option><option>已處理</option></select>
+        <button class="btn" type="submit">新增備註</button>
+      </form></section>`;
+  }
+
+  async function notesApi(action, payload = {}) {
+    const res = await fetch(data.notesApi, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // 不觸發 CORS 預檢，Apps Script 才收得到
+      body: JSON.stringify(Object.assign({ key: noteKey, action }, payload)),
+    });
+    const j = await res.json();
+    if (!j.ok && j.error === 'key') {
+      noteKey = ''; save(NOTE_KEY, ''); liveNotes = null;
+      throw new Error('key');
+    }
+    if (j.notes) liveNotes = j.notes;
+    if (!j.ok) throw new Error(j.error || 'fail');
+    return j;
+  }
+  function refreshNotesUI() {
+    if (!data) return;
+    renderTodo(); renderUsage(); renderCarts();
+    const id = $('#detail').dataset.dev;
+    if ($('#detail').open && id) openDetail(id, true);
+  }
+  async function loadNotes() {
+    if (!data || !data.notesApi || !noteKey) return;
+    notesState = 'loading';
+    try { await notesApi('list'); notesState = ''; } catch (e) {
+      notesState = e.message === 'key' ? '' : 'error';
+      if (e.message === 'key') toast('管理碼不對，請重新輸入');
+    }
+    refreshNotesUI();
+  }
+
+  function openDetail(id, keepOpen) {
     const d = data.devices.find((x) => x.id === id); if (!d) return;
+    const dlg = $('#detail');
+    const scroll = keepOpen ? dlg.scrollTop : 0;
+    dlg.dataset.dev = id;
     $('#detailBody').innerHTML = `
       <h3>${esc(where(d))}</h3>
       <div class="tags" style="margin-top:6px">${tags(d) || '<span class="tag" style="--t:var(--ok)">正常</span>'}</div>
@@ -216,14 +369,20 @@
         <dt>機型</dt><dd>${esc(d.model)}</dd>
         <dt>電量回報時間</dt><dd>${when(d.reportedAt)}（${ago(d.reportedAt)}）</dd>
         <dt>最後連線時間</dt><dd>${when(d.contactAt)}（${ago(d.contactAt)}）</dd>
+        ${d.drainToday != null ? `<dt>今天白天耗電</dt><dd>每小時約 ${d.drainToday}%${d.drainCartMedian != null ? `（同車一般 ${d.drainCartMedian}%）` : ''}</dd>` : ''}
+        ${d.events?.fast ? `<dt>白天耗電異常</dt><dd>${d.events.fast.map(md).join('、')}</dd>` : ''}
+        ${d.events?.night ? `<dt>夜間耗電</dt><dd>${d.events.night.map(md).join('、')}</dd>` : ''}
       </dl>
+      ${evidence(d).map((e) => `<p class="evid">📌 ${esc(e)}</p>`).join('')}
       <div class="advice">💡 ${advice(d)}</div>
+      ${notesBox(d)}
       ${chart(d.history)}`;
-    $('#detail').showModal();
+    if (!dlg.open) dlg.showModal();
+    dlg.scrollTop = scroll;
   }
 
   function render() {
-    applyConfig(); renderStatus(); renderTiles(); renderTodo(); renderCarts(); renderStale();
+    applyConfig(); renderStatus(); renderTiles(); renderTodo(); renderUsage(); renderCarts(); renderStale();
   }
 
   document.addEventListener('click', (e) => {
@@ -237,6 +396,42 @@
     save(DONE_KEY, done); renderTodo();
   });
   $('#detail').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  document.addEventListener('submit', async (e) => {
+    const f = e.target;
+    if (f.classList.contains('unlock-form')) {
+      e.preventDefault();
+      const prev = noteKey;
+      noteKey = f.key.value.trim();
+      f.querySelector('button').disabled = true;
+      try {
+        await notesApi('list'); save(NOTE_KEY, noteKey); notesState = ''; toast('已解鎖維修備註');
+      } catch (err) {
+        noteKey = err.message === 'key' ? '' : prev;
+        toast(err.message === 'key' ? '管理碼不對' : '連不上備註服務，請稍後再試');
+      }
+      refreshNotesUI();
+    } else if (f.classList.contains('nb-form')) {
+      e.preventDefault();
+      const d = data.devices.find((x) => x.id === f.dataset.noteFor); if (!d) return;
+      const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = '儲存中…';
+      try {
+        await notesApi('add', { name: d.name, type: f.type.value, text: f.text.value, status: f.status.value });
+        toast('已新增備註');
+      } catch (err) { toast(err.message === 'key' ? '管理碼失效，請重新輸入' : '沒有存成功，請再試一次'); btn.disabled = false; btn.textContent = '新增備註'; return; }
+      refreshNotesUI();
+    }
+  });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-note-act]'); if (!b) return;
+    const act = b.dataset.noteAct;
+    if (act === 'delete' && !confirm('確定刪除這筆備註？試算表裡也會一起刪掉，無法復原。\n（只是處理完的話，按「✓ 已處理」就好，紀錄會保留。）')) return;
+    b.disabled = true;
+    try {
+      await notesApi(act, { id: b.dataset.noteId, status: b.dataset.v });
+      toast(act === 'delete' ? '已刪除' : `已改成「${b.dataset.v}」`);
+    } catch (err) { toast(err.message === 'key' ? '管理碼失效，請重新輸入' : '沒有存成功，請再試一次'); }
+    refreshNotesUI();
+  });
   $('#showTeacher').checked = pref.showTeacher;
   $('#hideDone').checked = pref.hideDone;
   $('#showTeacher').addEventListener('change', (e) => { pref.showTeacher = e.target.checked; save(PREF_KEY, pref); renderTodo(); });
@@ -303,18 +498,23 @@
     const problem = (d) => (isStale(d)
       ? `<b class="ps-stale-tag">${ago(d.reportedAt)}沒回報</b>`
       : d.flags.filter((f) => FLAG[f] && f !== 'stale').map((f) => FLAG[f].t).join('、'));
+    const charging = ['critical', 'low', 'night', 'persist'];
     const checks = (d) => (isStale(d)
       ? '□ 已開機連上 Wi-Fi　□ 沒電，接上充電<br>□ 不在車上：＿＿＿　□ 其他：＿＿＿'
-      : '□ 換線後會充　□ 換一格會充<br>□ 平板充電孔　□ 其他：＿＿＿＿');
+      : !d.flags.some((f) => charging.includes(f))
+        ? '□ 已關閉開著的 App　□ 已開啟自動鎖定<br>□ 其他：＿＿＿＿'
+        : `□ 換線後會充　□ 換一格會充<br>□ 平板充電孔　${d.flags.includes('nightDrain') ? '□ 已開啟自動鎖定' : '□ 其他：＿＿＿＿'}`);
     const sections = route.map(([label, list]) => {
-      const nStale = list.filter(isStale).length, nCharge = list.length - nStale;
-      return `<section class="ps-stop"><h3>${esc(label)}<small>${[nCharge ? `充電 ${nCharge} 台` : '', nStale ? `沒回報 ${nStale} 台` : ''].filter(Boolean).join('・')}</small></h3>
+      const nStale = list.filter(isStale).length;
+      const nDrain = list.filter((d) => !isStale(d) && !d.flags.some((f) => charging.includes(f))).length;
+      const nCharge = list.length - nStale - nDrain;
+      return `<section class="ps-stop"><h3>${esc(label)}<small>${[nCharge ? `充電 ${nCharge} 台` : '', nDrain ? `夜間耗電 ${nDrain} 台` : '', nStale ? `沒回報 ${nStale} 台` : ''].filter(Boolean).join('・')}</small></h3>
         <table class="ps-table"><thead><tr><th>號碼</th><th>電量</th><th>問題</th><th>裝置名稱／回報時間</th><th>現場檢查結果</th></tr></thead><tbody>
         ${list.map((d) => `<tr class="${isStale(d) ? 'ps-row-stale' : ''}">
           <td class="ps-where"><b>${d.slot == null ? esc(d.name) : `${slotNo(d)} 號`}</b>${kindNote(d)}</td>
           <td class="ps-num">${d.battery ?? '?'}%</td>
           <td>${problem(d)}</td>
-          <td class="ps-small">${esc(d.name)}<br>${isStale(d) ? '最後回報 ' : ''}${when(d.reportedAt)}${isStale(d) ? '' : ' 回報'}</td>
+          <td class="ps-small">${esc(d.name)}<br>${isStale(d) ? `最後回報 ${when(d.reportedAt)}` : (evidence(d).map(esc).join('<br>') || `${when(d.reportedAt)} 回報`)}</td>
           <td class="ps-checks">${checks(d)}</td></tr>`).join('')}
         </tbody></table></section>`;
     }).join('');
@@ -330,7 +530,7 @@
       return;
     }
     $('#printSheet').innerHTML = `
-      ${head('🔌 iPad 充電車巡車單', `・要檢查 ${items.length} 台（充電 ${items.length - staleCount}、沒回報 ${staleCount}）`)}
+      ${head('🔌 iPad 充電車巡車單', `・要檢查 ${items.length} 台（其中沒回報 ${staleCount} 台）`)}
       ${route.length ? `<p class="ps-route"><b>巡車順序：</b>${routeLine}</p>
       <p class="ps-note">「沒回報」的平板可能沒電關機、沒連上 Wi-Fi 或不在車上：找到後接上充電、開機連上 Wi-Fi，回報後網頁就會更新。</p>
       ${sections}` : '<p class="ps-empty">目前沒有需要檢查的平板 🎉</p>'}

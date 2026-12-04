@@ -9,12 +9,31 @@
     "low": 50,
     "critical": 20,
     "nightFull": 80,
-    "staleHours": 72
+    "staleHours": 72,
+    "fastDrainPerHour": 20,
+    "nightDrain": 10
   },
-  "_night說明": "大忠的充電車 18:30–06:40 斷電，所以「半夜」設在斷電期間：18:30 以後到隔天 7:30 前回報的電量，代表前一天充到多少（6:40 通電時平板常會一起回報一次）。",
+  "_night說明": "大忠的充電車 18:30–06:40 斷電。斷電後到隔天 7:50 前的「第一筆」回報，就是前一天充到多少；不到 nightFull 就標記「半夜沒充飽」，保留到下一次斷電（keepAllDay），早上開始回升只註明、不取消。",
   "night": {
-    "start": "19:00",
-    "end": "07:30"
+    "start": "18:30",
+    "end": "07:50",
+    "keepAllDay": true
+  },
+  "_power說明": "充電車斷電時段：斷電期間電量掉超過 thresholds.nightDrain（%）→「夜間耗電」，多半是螢幕沒自動鎖定或開著影片、直播。",
+  "power": {
+    "off": "18:30",
+    "on": "06:40"
+  },
+  "_daytime說明": "上課時段：用間隔 45 分鐘～3 小時的兩筆回報換算每小時耗電，當作使用量；超過 fastDrainPerHour 而且是同車中位數 2 倍以上 →「白天耗電異常」，60 天內 2 天以上 →「電池觀察」。",
+  "daytime": {
+    "start": "07:50",
+    "end": "16:00"
+  },
+  "eventDays": 60,
+  "_notes說明": "維修備註：在網頁的平板詳細資料裡直接寫。apiUrl 填「平板維修備註簿」Apps Script 的網頁應用程式網址（gas/notes.gs），editUrl 填試算表網址（網頁上「開啟試算表」連結用，可留空）。試算表不用公開分享。",
+  "notes": {
+    "apiUrl": "https://script.google.com/macros/s/AKfycbxLagTQbOP25LPxG4lqBd78nQhDYzzhQs329Z8UlOUBUuGGrOSIuA4Iga7D_5b8NLy6/exec",
+    "editUrl": ""
   },
   "utcOffsetHours": 8,
   "historyDays": 14,

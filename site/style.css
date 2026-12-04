@@ -22,6 +22,8 @@
   --crit: #d43e2c;
   --night: #5b58d2;
   --stale: #96a19c;
+  --drain: #b4447a;        /* 夜間耗電 */
+  --watch: #8a5a2b;        /* 電池觀察 */
   --fs-sm: clamp(14px, 0.85rem + 0.1vw, 15px);
   --fs-md: clamp(16px, 0.95rem + 0.2vw, 17px);
   --fs-lg: clamp(21px, 1.15rem + 0.5vw, 26px);
@@ -225,6 +227,55 @@ main { padding: clamp(18px, 2.4vw, 32px) 0 48px; display: grid; gap: clamp(16px,
 @media (prefers-reduced-motion: reduce) {
   .slot, .toast { transition: none; }
   .slot:hover { transform: none; }
+}
+
+
+/* ── 耗電觀察、維修備註 ─────────────────────────────── */
+.note-mark { font-size: 12px; margin-left: 4px; }
+.slot .note-mark { position: absolute; top: -9px; right: -7px; margin: 0; font-size: 13px; filter: drop-shadow(0 1px 1px rgba(0,0,0,.25)); }
+.todo .evid { color: var(--ink); }
+.evid { margin: 4px 0; font-size: var(--fs-sm); }
+.usage-actions { margin-bottom: 6px; }
+.usage-actions .btn { display: inline-block; text-decoration: none; }
+.usage-h { font-size: var(--fs-md); color: var(--board); margin: 18px 0 2px; }
+.usage-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.usage-item { text-align: left; border: 1.5px solid var(--line); border-left: 5px solid var(--watch); background: var(--card); border-radius: 12px; padding: 8px 14px; color: var(--ink); max-width: 100%; }
+.usage-item:hover { border-color: var(--watch); }
+.usage-item small { display: block; color: var(--muted); font-size: 13px; }
+.usage-bars { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 6px 20px; margin-top: 8px; }
+.ub { display: grid; grid-template-columns: 7em 1fr 3.2em; align-items: center; gap: 8px; font-size: var(--fs-sm); }
+.ub i { display: block; height: 10px; border-radius: 99px; background: linear-gradient(to right, var(--board) var(--w), #e3e9e5 var(--w)); }
+.ub b { text-align: right; }
+.notes-box { background: #fbf3ea; border-left: 5px solid var(--watch); border-radius: 10px; padding: 12px 14px; margin: 12px 0; font-size: var(--fs-sm); }
+.notes-box p { margin: 4px 0 0; }
+.nb-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.quiet-link { color: var(--watch); font-size: var(--fs-sm); margin-left: 12px; }
+.nb-head .quiet-link { margin-left: 0; }
+.nb-item { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; background: #fff; border: 1px solid #ecdcc9; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.nb-text { line-height: 1.55; }
+.nb-text small { display: block; color: #8a6d50; font-size: 12px; }
+.nb-item.is-done { background: transparent; border-style: dashed; color: #8b8b8b; }
+.nb-item.is-done .nb-text { text-decoration: line-through; text-decoration-color: #c9b8a6; }
+.nb-act { display: flex; gap: 6px; flex-shrink: 0; }
+.nb-btn { font: inherit; font-size: 13px; border: 1px solid #d9c6b0; background: #fff; color: var(--ink); border-radius: 999px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
+.nb-btn.ok { border-color: var(--ok); color: var(--ok); }
+.nb-btn.del { color: #a04545; border-color: #e3c3c3; }
+.nb-btn:hover { background: #f6eee4; }
+.nb-btn:disabled { opacity: .5; cursor: wait; }
+.nb-btn:focus-visible, .nb-form :focus-visible, .unlock-form :focus-visible { outline: 3px solid var(--watch); outline-offset: 2px; }
+.nb-closed { margin-top: 8px; }
+.nb-closed summary { cursor: pointer; color: #8a6d50; }
+.nb-form { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #e3cfb8; }
+.nb-form select, .nb-form input, .unlock-form input { font: inherit; font-size: 15px; border: 1px solid #d9c6b0; border-radius: 8px; padding: 7px 9px; background: #fff; color: var(--ink); min-width: 0; }
+.nb-form .btn, .unlock-form .btn { padding: 7px 14px; }
+.unlock-form { display: flex; gap: 8px; margin-top: 8px; max-width: 360px; }
+.unlock-form input { flex: 1; }
+.usage-item.static { cursor: default; }
+@media (max-width: 640px) {
+  .nb-form { grid-template-columns: 1fr 1fr; }
+  .nb-form input { grid-column: 1 / -1; grid-row: 1; }
+  .nb-form .btn { grid-column: 1 / -1; }
+  .nb-item { flex-direction: column; }
 }
 
 /* 列印巡車單：螢幕上不顯示，列印時只印這一份 */

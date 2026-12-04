@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
+import io
 import datetime as dt
 import json
 import os
@@ -56,6 +58,15 @@ def load_config(path=None):
     ex = CFG.get("exclude", {})
     EXCLUDE_NAMES = {n.upper() for n in ex.get("names", [])}
     EXCLUDE_CARTS = {c.upper() for c in ex.get("carts", [])}
+    # 選用（大忠版）：充電車斷電時段、上課時段、耗電判斷、維修備註簿
+    global KEEP_NIGHT, POWER, DAYTIME, FAST_DRAIN, NIGHT_DRAIN, EVENT_DAYS
+    KEEP_NIGHT = bool(CFG.get("night", {}).get("keepAllDay"))  # 「半夜沒充飽」保留到下一次斷電，不因早上回升就消失
+    pw, day = CFG.get("power"), CFG.get("daytime")
+    POWER = (hm(pw["off"]), hm(pw["on"])) if pw else None
+    DAYTIME = (hm(day["start"]), hm(day["end"])) if day else None
+    FAST_DRAIN = th.get("fastDrainPerHour", 20)   # 白天每小時掉超過這麼多 %，而且明顯比同車快 → 耗電異常
+    NIGHT_DRAIN = th.get("nightDrain", 10)        # 斷電期間掉超過這麼多 % → 夜間耗電（沒自動鎖定、開著影片）
+    EVENT_DAYS = CFG.get("eventDays", 60)         # 耗電紀錄保留幾天
     return CFG
 
 
@@ -189,6 +200,18 @@ def night_date(t: dt.datetime):
     return local.strftime("%Y-%m-%d")
 
 
+def last_window(now, start_hm, end_hm):
+    """最近一次已開始的時段，例如 18:30～隔天 07:50；回傳（開始, 結束）。"""
+    local = now.astimezone(TPE)
+    start = local.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
+    if start > local:
+        start -= dt.timedelta(days=1)
+    end = start.replace(hour=end_hm[0], minute=end_hm[1])
+    if end <= start:
+        end += dt.timedelta(days=1)
+    return start, end
+
+
 def charged_since(hist, since_iso, rise=2):
     """從某次回報之後，電量有沒有比途中最低點高出 rise% 以上（代表有接上充電）。"""
     t0 = parse_time(since_iso)
@@ -235,12 +258,59 @@ def build(devs, prev, now):
                 flags.append("low")
         if age_h is None or age_h > STALE_HOURS:
             flags.append("stale")
+        pts = [(parse_time(t), b) for t, b in hist]
+        extra = {}
+        if KEEP_NIGHT and kind == "student":
+            # 大忠版：斷電後到隔天早上（18:30～07:50）的「第一筆」回報就是前一天充到多少；
+            # 不到門檻就標記，保留到下一次斷電，早上開始回升只註明、不取消
+            ws, we = last_window(now, NIGHT_START, NIGHT_END)
+            win = [(t, b) for t, b in pts if ws <= t <= min(we, now)]
+            if win and win[0][1] < NIGHT_FULL:
+                flags.append("night")
+                night_of = night_date(win[0][0])
+                extra["nightFirst"] = [iso(win[0][0]), win[0][1]]
+                later = [p for p in pts if p[0] > win[0][0]]
+                if later and later[-1][1] >= win[0][1] + 2:
+                    extra["nightRecovered"] = [iso(later[-1][0]), later[-1][1]]
+        if POWER and kind != "other":
+            # 夜間耗電：斷電期間（18:30～06:40）電量一直掉 → 螢幕沒自動鎖定、開著影片或直播
+            ps, pe = last_window(now, POWER[0], POWER[1])
+            pw = [(t, b) for t, b in pts if ps <= t <= min(pe, now)]
+            if len(pw) >= 2:
+                low_t, low_b = min(pw[1:], key=lambda p: p[1])
+                if (low_t - pw[0][0]).total_seconds() >= 3 * 3600 and pw[0][1] - low_b >= NIGHT_DRAIN:
+                    flags.append("nightDrain")
+                    extra["nightDrain"] = [iso(pw[0][0]), pw[0][1], iso(low_t), low_b]
+                    extra["nightDrainOf"] = ps.strftime("%Y-%m-%d")
+        if DAYTIME and kind != "other":
+            # 白天耗電（當作使用量）：間隔 45 分鐘～3 小時、中間沒有充電的兩筆回報，換算每小時掉多少 %
+            local = now.astimezone(TPE)
+            ds = local.replace(hour=DAYTIME[0][0], minute=DAYTIME[0][1], second=0, microsecond=0)
+            de = local.replace(hour=DAYTIME[1][0], minute=DAYTIME[1][1], second=0, microsecond=0)
+            day = [(t, b) for t, b in pts if ds <= t <= min(de, now)]
+            best = None
+            for i in range(len(day)):
+                for j in range(i + 1, len(day)):
+                    gap = (day[j][0] - day[i][0]).total_seconds() / 3600
+                    if gap > 3:
+                        break
+                    if any(day[k + 1][1] > day[k][1] + 1 for k in range(i, j)):
+                        break  # 中間有回升（接上充電），不算
+                    if gap >= 0.75 and day[j][1] < day[i][1]:
+                        rate = (day[i][1] - day[j][1]) / gap
+                        if not best or rate > best[0]:
+                            best = (rate, day[i], day[j])
+                        break
+            if best:
+                extra["drainToday"] = round(best[0])
+                extra["drainPair"] = [iso(best[1][0]), best[1][1], iso(best[2][0]), best[2][1]]
         if kind == "student":
             # 半夜（預設 00:00–07:30）回報時電量還不到 80% → 很可能整晚沒充到電
             recent_night = [p for p in hist if is_night(parse_time(p[0]))
                             and (now - parse_time(p[0])).total_seconds() < 20 * 3600]
             # 但之後若已回升到 80% 以上，或半夜之後電量開始往上升（線重新插好、有在充），就不必再追
-            if recent_night and recent_night[-1][1] < NIGHT_FULL and hist[-1][1] < NIGHT_FULL \
+            # （大忠版 keepAllDay 已在上面另外判斷，這裡略過）
+            if not KEEP_NIGHT and recent_night and recent_night[-1][1] < NIGHT_FULL and hist[-1][1] < NIGHT_FULL \
                     and not charged_since(hist, recent_night[-1][0]):
                 flags.append("night")
                 night_of = night_date(parse_time(recent_night[-1][0]))
@@ -261,21 +331,91 @@ def build(devs, prev, now):
             "id": did, "name": name, "user": user, "cart": cart, "cartLabel": cart_label,
             "kind": kind, "slot": slot, "model": h.get("model") or "", "battery": bat,
             "reportedAt": iso(rep), "contactAt": iso(contact), "trend": trend,
-            "flags": flags, "nightOf": night_of, "history": hist,
+            "flags": flags, "nightOf": night_of, "history": hist, **extra,
         })
     return out
 
 
+def apply_usage(devices, prev, now):
+    """大忠版：白天耗電跟同車比較、累積耗電紀錄（保留 EVENT_DAYS 天），同一台白天耗電異常 2 天以上 → 電池觀察。"""
+    today = now.astimezone(TPE).strftime("%Y-%m-%d")
+    oldest = (now.astimezone(TPE) - dt.timedelta(days=EVENT_DAYS)).strftime("%Y-%m-%d")
+    events = {k: v for k, v in (prev.get("events") or {}).items() if isinstance(v, dict)}
+    by_cart = {}
+    for d in devices:
+        if d.get("drainToday") is not None and d["kind"] != "other":
+            by_cart.setdefault(d["cart"], []).append(d["drainToday"])
+    medians = {}
+    for cart, rates in by_cart.items():
+        r = sorted(rates)
+        medians[cart] = r[len(r) // 2] if len(r) >= 3 else None
+    for d in devices:
+        rate = d.get("drainToday")
+        med = medians.get(d["cart"])
+        if med is not None:
+            d["drainCartMedian"] = med
+        if rate is not None and rate >= FAST_DRAIN and (med is None or rate >= 2 * med):
+            d["flags"].append("fastDrain")
+        ev = events.get(d["id"], {})
+        if "fastDrain" in d["flags"]:
+            ev["fast"] = sorted(set(ev.get("fast", [])) | {today})
+        if "nightDrain" in d["flags"]:
+            ev["night"] = sorted(set(ev.get("night", [])) | {d.get("nightDrainOf") or today})
+        ev = {k: [x for x in v if x >= oldest] for k, v in ev.items()}
+        ev = {k: v for k, v in ev.items() if v}
+        if ev:
+            events[d["id"]] = ev
+            d["events"] = ev
+        else:
+            events.pop(d["id"], None)
+        if len(ev.get("fast", [])) >= 2:
+            d["flags"].append("batteryWatch")
+    alive = {d["id"] for d in devices}
+    return {k: v for k, v in events.items() if k in alive}
+
+
+def note_key(name):
+    """備註簿的「平板」欄可以寫 iPad-A07、A07、A7、a7、A車7號，都對到 iPad-A07。"""
+    m = re.match(r"^\s*(?:ipad\s*-?\s*)?([A-Za-z])\s*車?\s*-?\s*0*(\d{1,2})\s*號?\s*$", name, re.I)
+    if m:
+        return f"IPAD-{m.group(1).upper()}{int(m.group(2)):02d}"
+    return name.strip().upper()
+
+
+def load_notes():
+    """大忠版：讀「平板維修備註簿」（Google 試算表發布成 CSV）。讀不到就略過，不影響其他功能。"""
+    url = (CFG.get("notes") or {}).get("csvUrl")
+    if not url:
+        return {}
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            text = r.read().decode("utf-8-sig")
+    except Exception as e:
+        log("讀取維修備註簿失敗：", type(e).__name__)
+        return {}
+    done = {"已處理", "完成", "已完成", "結案", "刪除"}
+    notes = {}
+    for row in csv.DictReader(io.StringIO(text)):
+        row = {(k or "").strip(): (v or "").strip() for k, v in row.items()}
+        name = row.get("平板") or row.get("裝置名稱") or ""
+        if not name or row.get("狀態") in done:
+            continue
+        notes.setdefault(note_key(name), []).append({
+            "type": row.get("類型", ""), "text": row.get("備註", ""), "status": row.get("狀態", ""), "date": row.get("日期", ""),
+        })
+    return notes
+
+
 def summarize(devices):
     s = {"total": len(devices)}
-    for f in ("critical", "low", "night", "persist", "stale"):
+    for f in ("critical", "low", "night", "persist", "stale", "nightDrain", "fastDrain", "batteryWatch"):
         s[f] = sum(1 for d in devices if f in d["flags"])
     s["needCheck"] = sum(1 for d in devices if d["kind"] == "student" and "stale" not in d["flags"] and
-                         any(f in d["flags"] for f in ("critical", "low", "night", "persist")))
+                         any(f in d["flags"] for f in ("critical", "low", "night", "persist", "nightDrain")))
     return s
 
 
-ALERT_FLAGS = ("critical", "night", "persist")
+ALERT_FLAGS = ("critical", "night", "persist", "batteryWatch")
 
 
 def alert_tags(d):
@@ -283,6 +423,10 @@ def alert_tags(d):
     tags = {f for f in d["flags"] if f in ALERT_FLAGS and f != "night"}
     if "night" in d["flags"]:
         tags.add("night@" + (d.get("nightOf") or ""))
+    if "nightDrain" in d["flags"]:
+        tags.add("nightDrain@" + (d.get("nightDrainOf") or ""))
+    if "fastDrain" in d["flags"]:
+        tags.add("fastDrain@" + ((d.get("drainPair") or [""])[0] or "")[:10])
     return tags
 
 
@@ -316,7 +460,8 @@ def notify(devices, prev, now):
                 and alert_tags(d) - known.get(d["id"], set())):
             fresh.append(d)
     if hook and fresh:
-        reason = {"critical": "電量危險", "night": "半夜沒充飽", "persist": "連續低電量"}
+        reason = {"critical": "電量危險", "night": "半夜沒充飽", "persist": "連續低電量",
+                  "nightDrain": "夜間耗電", "fastDrain": "白天耗電異常", "batteryWatch": "電池觀察（耗電異常 2 天以上）"}
         batch = sorted(fresh, key=lambda d: (d["cart"], d["slot"] or 0))[:30]
         lines = [f"🔋 *平板電量警示*（{now.astimezone(TPE):%m/%d %H:%M}）本次列出 {len(batch)} 台需要檢查的平板："]
         for d in batch:
@@ -389,11 +534,21 @@ def main():
         jamf.logout()
 
     devices = build(devs, prev, now)
+    events = apply_usage(devices, prev, now)
+    notes = load_notes()
+    for d in devices:
+        if d["name"].upper() in notes:
+            d["notes"] = notes[d["name"].upper()]
     data = {
         "generatedAt": iso(now),
         "school": CFG.get("school", {}),
         "thresholds": {"low": LOW, "critical": CRITICAL, "nightFull": NIGHT_FULL, "staleHours": STALE_HOURS,
-                       "nightStart": "%02d:%02d" % NIGHT_START, "nightEnd": "%02d:%02d" % NIGHT_END},
+                       "nightStart": "%02d:%02d" % NIGHT_START, "nightEnd": "%02d:%02d" % NIGHT_END,
+                       "fastDrainPerHour": FAST_DRAIN, "nightDrain": NIGHT_DRAIN,
+                       "power": CFG.get("power"), "daytime": CFG.get("daytime")},
+        "notesEditUrl": (CFG.get("notes") or {}).get("editUrl") or "",
+        "notesApi": (CFG.get("notes") or {}).get("apiUrl") or "",
+        "events": events,
         "carts": [label for _, label, _ in CARTS] + [OTHER],
         "summary": summarize(devices),
         "devices": devices,

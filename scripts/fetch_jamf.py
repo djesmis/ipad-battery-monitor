@@ -387,7 +387,8 @@ def note_key(name):
 
 
 def push_targets(devs, now, last_cmd, interval):
-    """大忠版：決定這一輪要不要請平板回報、請哪些平板。回傳（ids 或 None 表示這輪不送, 是否斷電時段, 間隔）。
+    """大忠版：決定這一輪要不要請平板回報、請哪些平板。回傳（ids 或 None 表示這輪不送, 種類, 間隔）。
+    種類：白天、斷電前、半夜、復電後。
     白天照間隔送（斷電前最後一輪就是「斷電前一次」）；斷電時段只在中間送一次；
     復電後第一輪一定送，之後恢復正常間隔。
     超過 skipAsleepHours 沒連線的（沒電關機、不在車上）只在復電後那一輪叫，避免 Jamf 裡排一堆叫不醒的指令。"""
@@ -401,13 +402,18 @@ def push_targets(devs, now, last_cmd, interval):
         if in_power:
             mid = ps + (pe - ps) / 2
             if (last_local and last_local >= ps) or local < mid - dt.timedelta(minutes=20):
-                return None, True, interval  # 這次斷電已經叫過，或還沒到半夜中間
+                return None, "半夜", interval  # 這次斷電已經叫過，或還沒到半夜中間
         else:
             # 復電後第一輪：上一次是在復電前送的
             first_morning = last_local is None or last_local < pe
     if not in_power and not first_morning and last_cmd is not None \
             and (now - last_cmd).total_seconds() < (interval - 5) * 60:
-        return None, False, interval
+        return None, "白天", interval
+    kind = "半夜" if in_power else "復電後" if first_morning and last_cmd is not None else "白天"
+    if kind == "白天" and POWER:
+        off = local.replace(hour=POWER[0][0], minute=POWER[0][1], second=0, microsecond=0)
+        if off - dt.timedelta(minutes=30) <= local < off:
+            kind = "斷電前"
     asleep_h = float(ps_cfg.get("skipAsleepHours", 24))
 
     def want(d):
@@ -419,7 +425,42 @@ def push_targets(devs, now, last_cmd, interval):
         c = parse_time(g.get("lastContactDate"))
         return c is None or (now - c).total_seconds() <= asleep_h * 3600
 
-    return ",".join(str(d["mobileDeviceId"]) for d in devs if want(d)), in_power, interval
+    return ",".join(str(d["mobileDeviceId"]) for d in devs if want(d)), kind, interval
+
+
+def update_push_log(log_list, devices, now, keep_days=14):
+    """大忠版：每次「請平板回報」記一筆；並算出每一筆之後（到下一筆之前）有幾台平板回報。"""
+    entries = [e for e in (log_list or []) if parse_time(e.get("at")) and
+               (now - parse_time(e["at"])).total_seconds() <= keep_days * 86400]
+    times = []
+    for d in devices:
+        ts = {t for t, _ in (d.get("history") or [])}
+        if d.get("reportedAt"):
+            ts.add(d["reportedAt"])
+        times.append(sorted(parse_time(t) for t in ts if parse_time(t)))
+    for i, e in enumerate(entries):
+        a = parse_time(e["at"])
+        b = parse_time(entries[i + 1]["at"]) if i + 1 < len(entries) else now
+        e["replied"] = sum(1 for ts in times if any(a <= t < b for t in ts))
+    return entries
+
+
+def write_step_summary(entries, now):
+    """把最近的「請平板回報」紀錄寫到 GitHub Actions 這次執行的摘要頁。"""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    tpe = lambda t: parse_time(t).astimezone(TPE).strftime("%m/%d %H:%M")
+    rows = ["## 請平板回報紀錄（最近 10 次）", "", "| 時間 | 種類 | 送出 | 之後有回報 | 備註 |", "|---|---|---|---|---|"]
+    for e in reversed(entries[-10:]):
+        rows.append(f"| {tpe(e['at'])} | {e.get('kind', '')} | {e.get('sent', 0)} 台 | {e.get('replied', 0)} 台 | {e.get('error', '')} |")
+    if not entries:
+        rows.append("| — | 還沒有紀錄（要先設 JAMF_SEND_UPDATE_INVENTORY=1） | | | |")
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n".join(rows) + "\n")
+    except OSError:
+        pass
 
 
 def load_notes():
@@ -553,23 +594,28 @@ def main():
     try:
         devs = jamf.login_and_fetch()
         last_cmd = parse_time(prev.get("inventoryCommandAt"))
+        push_log = list(prev.get("pushLog") or [])
         interval = float(os.environ.get("JAMF_UPDATE_INTERVAL_MIN") or 30)
         if os.environ.get("JAMF_SEND_UPDATE_INVENTORY") == "1":
             # 「請平板回報」照設定的間隔送（預設 30 分鐘；排程每 30 分鐘跑一次，所以每次都會送）；
             # 留 5 分鐘緩衝，避免排程時間些微提早造成整整跳過一輪
-            ids, in_power, interval = push_targets(devs, now, last_cmd, interval)
+            ids, kind, interval = push_targets(devs, now, last_cmd, interval)
             if ids is not None:
+                n = ids.count(",") + 1 if ids else 0
                 try:
                     if ids:
                         jamf.post(f"/JSSResource/mobiledevicecommands/command/UpdateInventory/id/{ids}", raw=True)
-                        log(f"已請 {ids.count(',') + 1} 台平板回報最新電量{'（斷電時段）' if in_power else ''}")
+                        log(f"已請 {n} 台平板回報最新電量（{kind}）")
                     else:
                         log("沒有需要請回報的平板")
                     last_cmd = now
+                    push_log.append({"at": iso(now), "kind": kind, "sent": n})
                 except urllib.error.HTTPError as e:
                     log("送出更新電量指令失敗：", e.code)
+                    push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 HTTP {e.code}"})
                 except Exception as e:
                     log("送出更新電量指令失敗：", type(e).__name__)
+                    push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 {type(e).__name__}"})
             else:
                 log(f"距上次請平板回報不到 {interval:.0f} 分鐘，這次略過")
     finally:
@@ -577,6 +623,8 @@ def main():
 
     devices = build(devs, prev, now)
     events = apply_usage(devices, prev, now)
+    push_log = update_push_log(push_log, devices, now)
+    write_step_summary(push_log, now)
     notes = load_notes()
     for d in devices:
         if d["name"].upper() in notes:
@@ -596,6 +644,7 @@ def main():
         "devices": devices,
         "alerted": notify(devices, prev, now),
         "inventoryCommandAt": iso(last_cmd),
+        "pushLog": push_log,
     }
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as f:

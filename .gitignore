@@ -11,3 +11,4 @@ gas/.clasp.json
 gas/Secret.gs
 site/data.json
 promo/
+.DS_Store

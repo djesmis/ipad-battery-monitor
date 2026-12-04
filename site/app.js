@@ -6,7 +6,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz2'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -277,12 +277,6 @@
       <span><i class="ps-ok"></i>${th.low}% 以上</span><span><i class="ps-low"></i>${th.critical}–${th.low - 1}%</span>
       <span><i class="ps-crit"></i>低於 ${th.critical}%</span><span><i class="ps-stale"></i>${staleDays()} 天以上沒回報</span>
       <span class="ps-key">粗框＋□＝要檢查　危＝低於 ${th.critical}%　低＝低於 ${th.low}%　夜＝半夜沒充飽　續＝連續低電量　久＝很久沒回報</span></div>`;
-    const rows = todo.map((d) => `<tr>
-      <td class="ps-where">${esc(d.cartLabel)}<b>${slotNo(d)} 號</b></td>
-      <td class="ps-num">${d.battery ?? '?'}%</td>
-      <td>${d.flags.filter((f) => FLAG[f] && f !== 'stale').map((f) => FLAG[f].t).join('、')}</td>
-      <td class="ps-small">${esc(d.name)}<br>${when(d.reportedAt)} 回報</td>
-      <td class="ps-checks">□ 換線後會充　□ 換一格會充<br>□ 平板充電孔　□ 其他：＿＿＿＿</td></tr>`).join('');
     const carts = cartGroups().map(([label, list]) => {
       const bad = list.filter(isProblem).length;
       const stale = list.filter((d) => d.flags.includes('stale')).length;
@@ -297,26 +291,64 @@
       }).join('');
       return `<section class="ps-cart"><h3>${esc(label)}<small>${list.length} 台${bad ? `・要檢查 ${bad} 台` : (stale ? '' : '・正常')}${stale ? `・沒回報 ${stale} 台` : ''}</small></h3><div class="ps-grid">${cells}</div></section>`;
     }).join('');
-    const staleCount = data.devices.filter((d) => d.kind === 'student' && d.flags.includes('stale')).length;
+    // 巡車單：一台車一段，依號碼排，充電問題和很久沒回報的放在一起，一車看完再換下一車
+    const kindNote = (d) => (d.kind === 'teacher' ? '（老師機）' : d.kind === 'other' ? '（其他）' : '');
+    const isStale = (d) => d.flags.includes('stale');
+    const items = data.devices.filter((d) => isStale(d) || (d.kind === 'student' && isProblem(d)));
+    const byCart = new Map();
+    for (const d of items) { if (!byCart.has(d.cartLabel)) byCart.set(d.cartLabel, []); byCart.get(d.cartLabel).push(d); }
+    const route = [...byCart.entries()].sort((a, b) => cartIndex(a[0]) - cartIndex(b[0]))
+      .map(([label, list]) => [label, list.sort((a, b) => (a.slot ?? 999) - (b.slot ?? 999) || a.name.localeCompare(b.name))]);
+    const staleCount = items.filter(isStale).length;
+    const problem = (d) => (isStale(d)
+      ? `<b class="ps-stale-tag">${ago(d.reportedAt)}沒回報</b>`
+      : d.flags.filter((f) => FLAG[f] && f !== 'stale').map((f) => FLAG[f].t).join('、'));
+    const checks = (d) => (isStale(d)
+      ? '□ 已開機連上 Wi-Fi　□ 沒電，接上充電<br>□ 不在車上：＿＿＿　□ 其他：＿＿＿'
+      : '□ 換線後會充　□ 換一格會充<br>□ 平板充電孔　□ 其他：＿＿＿＿');
+    const sections = route.map(([label, list]) => {
+      const nStale = list.filter(isStale).length, nCharge = list.length - nStale;
+      return `<section class="ps-stop"><h3>${esc(label)}<small>${[nCharge ? `充電 ${nCharge} 台` : '', nStale ? `沒回報 ${nStale} 台` : ''].filter(Boolean).join('・')}</small></h3>
+        <table class="ps-table"><thead><tr><th>號碼</th><th>電量</th><th>問題</th><th>裝置名稱／回報時間</th><th>現場檢查結果</th></tr></thead><tbody>
+        ${list.map((d) => `<tr class="${isStale(d) ? 'ps-row-stale' : ''}">
+          <td class="ps-where"><b>${d.slot == null ? esc(d.name) : `${slotNo(d)} 號`}</b>${kindNote(d)}</td>
+          <td class="ps-num">${d.battery ?? '?'}%</td>
+          <td>${problem(d)}</td>
+          <td class="ps-small">${esc(d.name)}<br>${isStale(d) ? '最後回報 ' : ''}${when(d.reportedAt)}${isStale(d) ? '' : ' 回報'}</td>
+          <td class="ps-checks">${checks(d)}</td></tr>`).join('')}
+        </tbody></table></section>`;
+    }).join('');
+    const routeLine = route.map(([label, list]) => `${esc(label)} ${list.length}`).join('　→　');
+    const head = (title, extra) => `<header class="ps-head"><h1>${title}</h1>
+        <p>${esc(school)}・資料時間 ${when(data.generatedAt)}・列印時間 ${now}${extra}</p></header>`;
+    if (printMode === 'map') {
+      $('#printSheet').innerHTML = `
+        ${head('🗺️ iPad 充電車電量分布', '')}
+        ${legend}
+        <div class="ps-carts">${carts}</div>
+        <p class="ps-foot">號碼＝平板編號。印出後電量仍會變動，以現場平板右上角的電量為準。</p>`;
+      return;
+    }
     $('#printSheet').innerHTML = `
-      <header class="ps-head"><h1>🔌 iPad 充電車巡車單</h1>
-        <p>${esc(school)}・資料時間 ${when(data.generatedAt)}・列印時間 ${now}・學生機要檢查 ${todo.length} 台</p></header>
-      ${legend}
-      <h2>一、今天要去檢查的平板（${todo.length} 台）</h2>
-      ${todo.length ? `<table class="ps-table"><thead><tr><th>車／號碼</th><th>電量</th><th>問題</th><th>裝置名稱／回報時間</th><th>現場檢查結果</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="ps-empty">目前沒有需要檢查的平板 🎉</p>'}
-      ${staleCount ? `<p class="ps-note">另有 ${staleCount} 台學生機 ${staleDays()} 天以上沒回報（可能沒開機、沒連上 Wi-Fi 或不在車上），格子圖中以「久」與虛線框標示，可以順便確認。</p>` : ''}
-      <h2 class="ps-break">二、各充電車格子圖（號碼＝平板編號）</h2>
-      ${legend}
-      <div class="ps-carts">${carts}</div>
-      <p class="ps-foot">印出後電量仍會變動，以現場平板右上角的電量為準；修好的平板當晚充飽後，網頁上的標記會自動消失。</p>`;
+      ${head('🔌 iPad 充電車巡車單', `・要檢查 ${items.length} 台（充電 ${items.length - staleCount}、沒回報 ${staleCount}）`)}
+      ${route.length ? `<p class="ps-route"><b>巡車順序：</b>${routeLine}</p>
+      <p class="ps-note">「沒回報」的平板可能沒電關機、沒連上 Wi-Fi 或不在車上：找到後接上充電、開機連上 Wi-Fi，回報後網頁就會更新。</p>
+      ${sections}` : '<p class="ps-empty">目前沒有需要檢查的平板 🎉</p>'}
+      <p class="ps-foot">各車格子圖請用「列印充電分布」另外印。修好的平板當晚充飽、或重新回報後，網頁上的標記會自動消失。</p>`;
   }
 
-  $('#printSheetBtn').addEventListener('click', () => {
+  // 兩種列印：巡車單（要檢查的清單）、充電分布（各車格子圖）
+  let printMode = 'sheet';
+  function printAs(mode) {
     if (!data) { toast('資料還在讀取，請稍候再試'); return; }
+    printMode = mode;
     buildPrintSheet();
     window.print();
-  });
-  window.addEventListener('beforeprint', buildPrintSheet); // 直接按 Ctrl+P 也印巡車單
+  }
+  $('#printSheetBtn').addEventListener('click', () => printAs('sheet'));
+  $('#printMapBtn').addEventListener('click', () => printAs('map'));
+  window.addEventListener('beforeprint', buildPrintSheet); // 直接按 Ctrl+P 印目前選的那一種（預設巡車單）
+  window.addEventListener('afterprint', () => { printMode = 'sheet'; }); // iOS 列印是非同步的，印完才切回
 
   // ── 新版本通知 ──────────────────────────────────────────
   // 用 version.json 當「閘門」：版本號真的不一樣才提示，避免假更新一直跳。

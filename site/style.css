@@ -266,6 +266,22 @@ main { padding: clamp(18px, 2.4vw, 32px) 0 48px; display: grid; gap: clamp(16px,
   .ps-slot.flag { border: 2.5px solid #000; }
 }
 
+/* 巡車單：一車一段 */
+@media print {
+  .ps-route { font-size: 11pt; margin: 0 0 2mm; line-height: 1.6; }
+  .ps-stop { margin: 0 0 4mm; }
+  .ps-stop h3 { break-after: avoid; page-break-after: avoid; }
+  .ps-stop tr { break-inside: avoid; page-break-inside: avoid; }
+  .ps-stop .ps-table { table-layout: fixed; width: 100%; }
+  .ps-stop th:nth-child(1) { width: 13%; } .ps-stop th:nth-child(2) { width: 9%; }
+  .ps-stop th:nth-child(3) { width: 17%; } .ps-stop th:nth-child(4) { width: 22%; } .ps-stop th:nth-child(5) { width: 39%; }
+  .ps-stop h3 { font-size: 14pt; margin: 3mm 0 1.5mm; padding: 1mm 3mm; border-left: 4px solid #24463b; background: #eef2ef; }
+  .ps-stop h3 small { font-size: 10pt; font-weight: 400; margin-left: 3mm; color: #333; }
+  .ps-stop .ps-table { margin-top: 0; }
+  .ps-row-stale td { background: repeating-linear-gradient(45deg, #fff 0 4px, #f1f1f1 4px 8px); }
+  .ps-stale-tag { font-weight: 700; }
+}
+
 /* 新版本通知列 */
 .update-bar {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 50;

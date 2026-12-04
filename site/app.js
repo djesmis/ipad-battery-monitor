@@ -7,7 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz4'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz5'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -60,7 +60,7 @@
   function evidence(d) {
     const out = [];
     if (d.nightFirst) out.push(`斷電後第一次回報 ${when(d.nightFirst[0])} ${d.nightFirst[1]}%${d.nightRecovered ? `（${hhmm(d.nightRecovered[0])} 已回升到 ${d.nightRecovered[1]}%）` : ''}`);
-    if (d.nightDrain) out.push(`斷電期間 ${hhmm(d.nightDrain[0])} ${d.nightDrain[1]}% → ${hhmm(d.nightDrain[2])} ${d.nightDrain[3]}%`);
+    if (d.nightDrain) out.push(`夜間 ${hhmm(d.nightDrain[0])} ${d.nightDrain[1]}% → ${hhmm(d.nightDrain[2])} ${d.nightDrain[3]}%`);
     if (d.flags.includes('fastDrain') && d.drainPair) out.push(`今天 ${hhmm(d.drainPair[0])} ${d.drainPair[1]}% → ${hhmm(d.drainPair[2])} ${d.drainPair[3]}%，每小時掉 ${d.drainToday}%${d.drainCartMedian != null ? `（同車一般 ${d.drainCartMedian}%）` : ''}`);
     return out;
   }

@@ -130,5 +130,9 @@
       "kind": "student"
     }
   ],
-  "otherLabel": "其他"
+  "otherLabel": "其他",
+  "_push說明": "（需在 GitHub Variables 設 JAMF_SEND_UPDATE_INVENTORY=1 才會送）白天照 JAMF_UPDATE_INTERVAL_MIN（預設 30 分鐘）請平板回報；斷電時段只在中間叫一次；復電後第一輪一定叫，之後恢復正常。超過 skipAsleepHours 小時沒連線的平板只在復電後那一輪叫。",
+  "push": {
+    "skipAsleepHours": 24
+  }
 }

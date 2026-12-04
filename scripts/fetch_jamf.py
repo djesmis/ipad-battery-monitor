@@ -276,11 +276,15 @@ def build(devs, prev, now):
             # 夜間耗電：斷電期間（18:30～06:40）電量一直掉 → 螢幕沒自動鎖定、開著影片或直播
             ps, pe = last_window(now, POWER[0], POWER[1])
             pw = [(t, b) for t, b in pts if ps <= t <= min(pe, now)]
-            if len(pw) >= 2:
-                low_t, low_b = min(pw[1:], key=lambda p: p[1])
-                if (low_t - pw[0][0]).total_seconds() >= 3 * 3600 and pw[0][1] - low_b >= NIGHT_DRAIN:
+            # 起點：斷電前 90 分鐘內最後一筆（斷電前那一輪回報）；沒有的話用斷電後第一筆
+            before = [(t, b) for t, b in pts if ps - dt.timedelta(minutes=90) <= t < ps]
+            base = before[-1] if before else (pw[0] if pw else None)
+            cand = pw if before else pw[1:]
+            if base and cand:
+                low_t, low_b = min(cand, key=lambda p: p[1])
+                if (low_t - base[0]).total_seconds() >= 3 * 3600 and base[1] - low_b >= NIGHT_DRAIN:
                     flags.append("nightDrain")
-                    extra["nightDrain"] = [iso(pw[0][0]), pw[0][1], iso(low_t), low_b]
+                    extra["nightDrain"] = [iso(base[0]), base[1], iso(low_t), low_b]
                     extra["nightDrainOf"] = ps.strftime("%Y-%m-%d")
         if DAYTIME and kind != "other":
             # 白天耗電（當作使用量）：間隔 45 分鐘～3 小時、中間沒有充電的兩筆回報，換算每小時掉多少 %
@@ -380,6 +384,42 @@ def note_key(name):
     if m:
         return f"IPAD-{m.group(1).upper()}{int(m.group(2)):02d}"
     return name.strip().upper()
+
+
+def push_targets(devs, now, last_cmd, interval):
+    """大忠版：決定這一輪要不要請平板回報、請哪些平板。回傳（ids 或 None 表示這輪不送, 是否斷電時段, 間隔）。
+    白天照間隔送（斷電前最後一輪就是「斷電前一次」）；斷電時段只在中間送一次；
+    復電後第一輪一定送，之後恢復正常間隔。
+    超過 skipAsleepHours 沒連線的（沒電關機、不在車上）只在復電後那一輪叫，避免 Jamf 裡排一堆叫不醒的指令。"""
+    ps_cfg = CFG.get("push") or {}
+    local = now.astimezone(TPE)
+    last_local = last_cmd.astimezone(TPE) if last_cmd else None
+    in_power = first_morning = False
+    if POWER:
+        ps, pe = last_window(now, POWER[0], POWER[1])
+        in_power = ps <= local < pe
+        if in_power:
+            mid = ps + (pe - ps) / 2
+            if (last_local and last_local >= ps) or local < mid - dt.timedelta(minutes=20):
+                return None, True, interval  # 這次斷電已經叫過，或還沒到半夜中間
+        else:
+            # 復電後第一輪：上一次是在復電前送的
+            first_morning = last_local is None or last_local < pe
+    if not in_power and not first_morning and last_cmd is not None \
+            and (now - last_cmd).total_seconds() < (interval - 5) * 60:
+        return None, False, interval
+    asleep_h = float(ps_cfg.get("skipAsleepHours", 24))
+
+    def want(d):
+        g = d.get("general") or {}
+        if not g.get("managed") or is_excluded(g.get("displayName")):
+            return False
+        if first_morning or not asleep_h:
+            return True
+        c = parse_time(g.get("lastContactDate"))
+        return c is None or (now - c).total_seconds() <= asleep_h * 3600
+
+    return ",".join(str(d["mobileDeviceId"]) for d in devs if want(d)), in_power, interval
 
 
 def load_notes():
@@ -517,13 +557,15 @@ def main():
         if os.environ.get("JAMF_SEND_UPDATE_INVENTORY") == "1":
             # 「請平板回報」照設定的間隔送（預設 30 分鐘；排程每 30 分鐘跑一次，所以每次都會送）；
             # 留 5 分鐘緩衝，避免排程時間些微提早造成整整跳過一輪
-            if last_cmd is None or (now - last_cmd).total_seconds() >= (interval - 5) * 60:
-                ids = ",".join(str(d["mobileDeviceId"]) for d in devs if (d.get("general") or {}).get("managed")
-                               and not is_excluded((d.get("general") or {}).get("displayName")))
+            ids, in_power, interval = push_targets(devs, now, last_cmd, interval)
+            if ids is not None:
                 try:
-                    jamf.post(f"/JSSResource/mobiledevicecommands/command/UpdateInventory/id/{ids}", raw=True)
+                    if ids:
+                        jamf.post(f"/JSSResource/mobiledevicecommands/command/UpdateInventory/id/{ids}", raw=True)
+                        log(f"已請 {ids.count(',') + 1} 台平板回報最新電量{'（斷電時段）' if in_power else ''}")
+                    else:
+                        log("沒有需要請回報的平板")
                     last_cmd = now
-                    log(f"已請 {ids.count(',') + 1} 台平板回報最新電量")
                 except urllib.error.HTTPError as e:
                     log("送出更新電量指令失敗：", e.code)
                 except Exception as e:

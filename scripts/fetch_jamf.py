@@ -29,7 +29,8 @@ import urllib.parse
 import urllib.request
 
 UTC = dt.timezone.utc
-HISTORY_MAX = 80
+HISTORY_MAX = 400  # 安全上限；平常靠 thin_history 控制筆數
+FULL_HOURS = 48   # 最近 48 小時的回報每一筆都留
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -225,6 +226,102 @@ def charged_since(hist, since_iso, rise=2):
     return False
 
 
+def _hm(t):
+    return t.astimezone(TPE).strftime("%H:%M")
+
+
+def _at(day, hm):
+    # day：台灣時間某天 00:00；hm：(時, 分)
+    return day.replace(hour=hm[0], minute=hm[1])
+
+
+def thin_history(hist, now):
+    """大忠版：最近 48 小時每一筆都留；更早的每天只留重點，讓 14 天的紀錄都放得下：
+    斷電前最後一筆、復電後第一筆、白天最低、每 2 小時第一筆。"""
+    cut = now - dt.timedelta(hours=FULL_HOURS)
+    by_day = {}
+    for p in hist:
+        t = parse_time(p[0])
+        if t < cut:
+            by_day.setdefault(t.astimezone(TPE).date(), []).append((t, p))
+    keep = set()
+    for day, lst in by_day.items():
+        d0 = dt.datetime(day.year, day.month, day.day, tzinfo=TPE)
+        if POWER:
+            before = [x for x in lst if x[0] < _at(d0, POWER[0])]
+            if before:
+                keep.add(before[-1][1][0])
+            after = [x for x in lst if x[0] >= _at(d0, POWER[1])]
+            if after:
+                keep.add(after[0][1][0])
+        if DAYTIME:
+            dayp = [x for x in lst if _at(d0, DAYTIME[0]) <= x[0] <= _at(d0, DAYTIME[1])]
+            if dayp:
+                keep.add(min(dayp, key=lambda x: x[1][1])[1][0])
+        seen = set()
+        for t, p in lst:
+            k = t.astimezone(TPE).hour // 2
+            if k not in seen:
+                seen.add(k)
+                keep.add(p[0])
+    return [p for p in hist if parse_time(p[0]) >= cut or p[0] in keep]
+
+
+def best_drain(pts, start, end):
+    """白天耗電：間隔 45 分鐘～3 小時、中間沒有充電的兩筆回報，換算每小時掉多少 %。回傳（速度, 起, 迄）或 None。"""
+    day = [(t, b) for t, b in pts if start <= t <= end]
+    best = None
+    for i in range(len(day)):
+        for j in range(i + 1, len(day)):
+            gap = (day[j][0] - day[i][0]).total_seconds() / 3600
+            if gap > 3:
+                break
+            if any(day[k + 1][1] > day[k][1] + 1 for k in range(i, j)):
+                break  # 中間有回升（接上充電），不算
+            if gap >= 0.75 and day[j][1] < day[i][1]:
+                rate = (day[i][1] - day[j][1]) / gap
+                if not best or rate > best[0]:
+                    best = (rate, day[i], day[j])
+                break
+    return best
+
+
+def daily_stats(d, prev_daily, now):
+    """大忠版：每日摘要（保留 HISTORY_DAYS 天）。今天和昨天的回報還完整，每輪重新計算；更早的沿用上一輪存下來的。
+    每天一列：[早上第一筆時間, 電量, 白天最低時間, 電量, 每小時耗電, 斷電前時間, 電量, 半夜沒充飽 1/0]"""
+    pts = [(parse_time(t), b) for t, b in d.get("history") or []]
+    local = now.astimezone(TPE)
+    today = dt.datetime(local.year, local.month, local.day, tzinfo=TPE)
+    oldest = (today - dt.timedelta(days=HISTORY_DAYS - 1)).strftime("%Y-%m-%d")
+    out = {k: v for k, v in (prev_daily or {}).items() if k >= oldest and isinstance(v, list)}
+    on = POWER[1] if POWER else (5, 0)
+    for back in (1, 0):
+        d0 = today - dt.timedelta(days=back)
+        key = d0.strftime("%Y-%m-%d")
+        if not [1 for t, _ in pts if d0 <= t < d0 + dt.timedelta(days=1)]:
+            out.pop(key, None)
+            continue
+        first = next(((t, b) for t, b in pts if _at(d0, on) <= t < d0 + dt.timedelta(hours=12)), None)
+        low = rate = before = None
+        if DAYTIME:
+            dayp = [(t, b) for t, b in pts if _at(d0, DAYTIME[0]) <= t <= _at(d0, DAYTIME[1])]
+            low = min(dayp, key=lambda p: p[1]) if dayp else None
+            bd = best_drain(pts, _at(d0, DAYTIME[0]), _at(d0, DAYTIME[1]))
+            rate = round(bd[0]) if bd else None
+        if POWER:
+            off = _at(d0, POWER[0])
+            bl = [(t, b) for t, b in pts if off - dt.timedelta(minutes=90) <= t < off]
+            before = bl[-1] if bl else None
+        nf = 0
+        if d["kind"] == "student":
+            ns = _at(d0 - dt.timedelta(days=1), NIGHT_START)
+            win = [(t, b) for t, b in pts if ns <= t <= _at(d0, NIGHT_END)]
+            nf = 1 if win and win[0][1] < NIGHT_FULL else 0
+        f = lambda p: [_hm(p[0]), p[1]] if p else [None, None]
+        out[key] = f(first) + f(low) + [rate] + f(before) + [nf]
+    return dict(sorted(out.items()))
+
+
 def build(devs, prev, now):
     prev_by_id = {str(d["id"]): d for d in prev.get("devices", [])}
     cutoff = now - dt.timedelta(days=HISTORY_DAYS)
@@ -246,7 +343,7 @@ def build(devs, prev, now):
             hist.append([iso(rep), bat])
         # 依時間排好：Jamf 偶爾會把「回報時間」倒回比較舊的一筆，不排序的話最新一筆會算錯
         uniq = {p[0]: p for p in hist if parse_time(p[0]) and parse_time(p[0]) >= cutoff}  # 同一時間只留一筆
-        hist = sorted(uniq.values(), key=lambda p: parse_time(p[0]))[-HISTORY_MAX:]
+        hist = thin_history(sorted(uniq.values(), key=lambda p: parse_time(p[0])), now)[-HISTORY_MAX:]
 
         flags = []
         night_of = None  # 「半夜沒充飽」是哪一晚（台灣日期），每晚各提醒一次
@@ -291,20 +388,7 @@ def build(devs, prev, now):
             local = now.astimezone(TPE)
             ds = local.replace(hour=DAYTIME[0][0], minute=DAYTIME[0][1], second=0, microsecond=0)
             de = local.replace(hour=DAYTIME[1][0], minute=DAYTIME[1][1], second=0, microsecond=0)
-            day = [(t, b) for t, b in pts if ds <= t <= min(de, now)]
-            best = None
-            for i in range(len(day)):
-                for j in range(i + 1, len(day)):
-                    gap = (day[j][0] - day[i][0]).total_seconds() / 3600
-                    if gap > 3:
-                        break
-                    if any(day[k + 1][1] > day[k][1] + 1 for k in range(i, j)):
-                        break  # 中間有回升（接上充電），不算
-                    if gap >= 0.75 and day[j][1] < day[i][1]:
-                        rate = (day[i][1] - day[j][1]) / gap
-                        if not best or rate > best[0]:
-                            best = (rate, day[i], day[j])
-                        break
+            best = best_drain(pts, ds, min(de, now))
             if best:
                 extra["drainToday"] = round(best[0])
                 extra["drainPair"] = [iso(best[1][0]), best[1][1], iso(best[2][0]), best[2][1]]
@@ -438,8 +522,11 @@ def update_push_log(log_list, devices, now, keep_days=14):
         if d.get("reportedAt"):
             ts.add(d["reportedAt"])
         times.append(sorted(parse_time(t) for t in ts if parse_time(t)))
+    cut = now - dt.timedelta(hours=FULL_HOURS - 6)  # 更早的紀錄已經精簡過，回報數沿用當時算的
     for i, e in enumerate(entries):
         a = parse_time(e["at"])
+        if a < cut and "replied" in e:
+            continue
         b = parse_time(entries[i + 1]["at"]) if i + 1 < len(entries) else now
         e["replied"] = sum(1 for ts in times if any(a <= t < b for t in ts))
     return entries
@@ -623,6 +710,9 @@ def main():
 
     devices = build(devs, prev, now)
     events = apply_usage(devices, prev, now)
+    prev_daily = {str(x.get("id")): x.get("daily") for x in prev.get("devices", []) if isinstance(x, dict)}
+    for d in devices:
+        d["daily"] = daily_stats(d, prev_daily.get(d["id"]), now)
     push_log = update_push_log(push_log, devices, now)
     write_step_summary(push_log, now)
     notes = load_notes()

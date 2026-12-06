@@ -7,7 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz8'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz9'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -284,23 +284,213 @@
       </tbody></table>`;
   }
 
-  function chart(hist) {
-    if (!hist || hist.length < 2) return '<p class="chart-cap">電量紀錄還不夠多，監控站會持續累積（最多 14 天、80 筆）。</p>';
-    const W = 560, H = 180, P = 28;
-    const t0 = Date.parse(hist[0][0]), t1 = Date.parse(hist[hist.length - 1][0]);
-    const x = (t) => P + ((Date.parse(t) - t0) / Math.max(1, t1 - t0)) * (W - P * 2);
-    const y = (v) => H - P - (v / 100) * (H - P * 2);
-    const pts = hist.map(([t, v]) => `${x(t).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="電量變化圖">
-      <line x1="${P}" x2="${W - P}" y1="${y(data.thresholds.low)}" y2="${y(data.thresholds.low)}" stroke="#e8890c" stroke-dasharray="4 4"/>
-      <text x="${P}" y="${y(data.thresholds.low) - 4}" font-size="11" fill="#e8890c">${data.thresholds.low}%</text>
-      <line x1="${P}" x2="${W - P}" y1="${y(0)}" y2="${y(0)}" stroke="#ddd"/>
-      <line x1="${P}" x2="${W - P}" y1="${y(100)}" y2="${y(100)}" stroke="#eee"/>
-      <polyline points="${pts}" fill="none" stroke="#1f6f5c" stroke-width="2.5" stroke-linejoin="round"/>
-      ${hist.map(([t, v]) => `<circle cx="${x(t)}" cy="${y(v)}" r="3.5" fill="#1f6f5c"><title>${when(t)}：${v}%</title></circle>`).join('')}
-      <text x="${P}" y="${H - 6}" font-size="11" fill="#777">${when(hist[0][0])}</text>
-      <text x="${W - P}" y="${H - 6}" font-size="11" fill="#777" text-anchor="end">${when(hist[hist.length - 1][0])}</text>
-    </svg><p class="chart-cap">每個點是平板回報給 Jamf 的電量（最多 14 天、80 筆）。</p>`;
+  // ── 電量紀錄（大忠版）：可點、可滑的圖＋每日摘要 ──
+  // 時間一律用台灣時間算，不受電腦時區影響
+  const HR = 3600e3, DAYMS = 24 * HR, TZ = 8 * HR, WKD = '日一二三四五六';
+  const tp = (t) => { const x = new Date(t + TZ); return { y: x.getUTCFullYear(), m: x.getUTCMonth() + 1, d: x.getUTCDate(), h: x.getUTCHours(), mi: x.getUTCMinutes(), w: x.getUTCDay() }; };
+  const dayStart = (t) => { const p = tp(t); return Date.UTC(p.y, p.m - 1, p.d) - TZ; };
+  const hmOf = (s, dflt) => (s ? s.split(':').map(Number) : dflt);
+  const atHm = (d0, [h, mi]) => d0 + h * HR + mi * 60e3;
+  const tHm = (t) => { const p = tp(t); return `${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')}`; };
+  const tMd = (t) => { const p = tp(t); return `${p.m}/${p.d}`; };
+  const tMdw = (t) => `${tMd(t)}（${WKD[tp(t).w]}）`;
+  const weekend = (t) => [0, 6].includes(tp(t).w);
+  const dayKey = (t) => { const p = tp(t); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
+  const keyStart = (k) => Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10)) - TZ;
+  const chartState = {}; // 每台平板的範圍、選的那天，重新整理畫面時保留
+  function cfgTimes() {
+    const th = data.thresholds || {};
+    return {
+      off: th.power ? hmOf(th.power.off) : null, on: th.power ? hmOf(th.power.on) : null,
+      nStart: hmOf(th.nightStart, [18, 30]), nEnd: hmOf(th.nightEnd, [7, 50]),
+      dStart: th.daytime ? hmOf(th.daytime.start) : null, dEnd: th.daytime ? hmOf(th.daytime.end) : null,
+      low: th.low ?? 50, crit: th.critical ?? 20, nightFull: th.nightFull ?? 80, fast: th.fastDrainPerHour ?? 20,
+    };
+  }
+  function pairDrain(pts, a, b) {
+    const day = pts.filter(([t]) => t >= a && t <= b); let best = null;
+    for (let i = 0; i < day.length; i++) for (let j = i + 1; j < day.length; j++) {
+      const gap = (day[j][0] - day[i][0]) / HR;
+      if (gap > 3 || day[j][1] > day[j - 1][1] + 1) break;
+      if (gap >= 0.75 && day[j][1] < day[i][1]) { const r = (day[i][1] - day[j][1]) / gap; if (!best || r > best[0]) best = [r, day[i], day[j]]; break; }
+    }
+    return best;
+  }
+  // 每日摘要：後端存的數字＋耗電紀錄（夜間的問題記在隔天早上那一列）
+  function dailyRows(d) {
+    const c = cfgTimes(), out = [], today = dayStart(Date.now());
+    const night = new Set((d.events?.night || []).map((k) => dayKey(keyStart(k) + DAYMS)));
+    const fast = new Set(d.events?.fast || []);
+    for (let i = 0; i < 14; i++) {
+      const d0 = today - i * DAYMS, k = dayKey(d0), r = (d.daily || {})[k];
+      const issues = [];
+      if (r && r[7]) issues.push(['半夜沒充飽', 'var(--night)']);
+      if (night.has(k)) issues.push(['夜間耗電', 'var(--drain)']);
+      if (fast.has(k)) issues.push(['白天耗電快', 'var(--crit)']);
+      const lows = r ? [r[1], r[3], r[6]].filter((v) => v != null) : [];
+      const lo = lows.length ? Math.min(...lows) : null;
+      if (lo != null && lo < c.crit) issues.push(['電量危險', 'var(--crit)']);
+      else if (lo != null && lo < c.low) issues.push(['電量偏低', 'var(--low)']);
+      out.push({ d0, k, r, issues, today: i === 0 });
+    }
+    return out;
+  }
+  function chartBlock(d) {
+    const st = chartState[d.id] || (chartState[d.id] = { range: 3, focus: null, all: false });
+    const rows = dailyRows(d), c = cfgTimes();
+    const shown = st.all ? rows : rows.slice(0, 7).filter((x) => x.today || x.issues.length || !weekend(x.d0));
+    const cell = (t, b, l) => `<td class="n" data-l="${l}">${b != null ? `<small>${esc(t || '')}</small>${b}%` : '—'}</td>`;
+    const body = shown.map((x) => {
+      const r = x.r || [], wk = weekend(x.d0);
+      const iss = x.issues.length ? x.issues.map(([t, col]) => `<span class="chip" style="--t:${col}">${t}</span>`).join('')
+        : `<span class="day-ok">${x.r ? '正常' : (wk ? '假日' : '沒有紀錄')}</span>`;
+      return `<tr data-day="${x.d0}" class="${wk && !x.issues.length ? 'wk' : ''}${st.focus === x.d0 ? ' sel' : ''}">
+        <td class="dd">${x.today ? '今天' : tMdw(x.d0)}${x.today ? `<small>${tMdw(x.d0)}</small>` : wk ? '<small>假日</small>' : ''}</td>
+        ${cell(r[0], r[1], '早上第一筆')}${cell(r[2], r[3], '白天最低')}
+        <td class="n" data-l="每小時耗電">${r[4] != null ? `${r[4]}%` : '—'}</td>
+        ${cell(r[5], r[6], '斷電前')}<td class="iss">${iss}</td></tr>`;
+    }).join('');
+    const btn = (t, n) => `<button type="button" data-range="${n}" aria-pressed="${!st.focus && st.range === n}">${t}</button>`;
+    return `<section class="hist" data-dev="${esc(d.id)}">
+      <div class="hist-head"><h4>電量紀錄</h4><div class="range" role="group" aria-label="顯示範圍">
+        ${btn('今天', 1)}${btn('3 天', 3)}${btn('14 天', 14)}${st.focus ? `<button type="button" aria-pressed="true" data-range="0">${tMdw(st.focus)} ✕</button>` : ''}</div></div>
+      <div class="hfig" tabindex="0" aria-label="電量變化圖，可用左右鍵逐筆查看"><svg></svg><div class="htip"></div></div>
+      <p class="hint">在圖上點一下或左右滑，就會顯示那一筆的時間和電量；電腦也可以用鍵盤左右鍵。</p>
+      <div class="hlegend">
+        ${c.off ? `<span><i style="background:var(--off-band)"></i>斷電 ${esc(data.thresholds.power.off)}–${esc(data.thresholds.power.on)}</span>` : ''}
+        <span><i style="background:var(--wk-band)"></i>假日</span>
+        <span><i class="ln dash"></i>超過 3 小時沒回報</span>
+        <span><i class="ln" style="border-color:var(--drain)"></i>夜間耗電</span>
+        <span><i class="ln" style="border-color:var(--crit)"></i>白天耗電快</span>
+        <span><i class="ring"></i>斷電後第一筆</span>
+      </div>
+      <div class="hist-head"><h4>每日摘要</h4><span class="hint">點一列，圖就跳到那一天；夜間的問題記在隔天早上那一列</span></div>
+      <table class="days"><thead><tr><th>日期</th><th class="n">早上第一筆</th><th class="n">白天最低</th><th class="n">每小時耗電</th><th class="n">斷電前</th><th>問題</th></tr></thead>
+        <tbody>${body || '<tr><td colspan="6" class="day-ok">還沒有每日摘要，系統會從今天開始累積。</td></tr>'}</tbody></table>
+      <button type="button" class="btn-more" data-more>${st.all ? '只看最近 7 天' : '顯示 14 天（含假日）'}</button>
+    </section>`;
+  }
+  function mountChart(d) {
+    const box = document.querySelector(`#detailBody .hist[data-dev="${CSS.escape(d.id)}"]`); if (!box) return;
+    const st = chartState[d.id], fig = box.querySelector('.hfig'), svg = fig.querySelector('svg'), tip = fig.querySelector('.htip');
+    const c = cfgTimes(), now = Date.now();
+    const hist = (d.history || []).map(([t, b]) => [Date.parse(t), b]).filter(([t]) => !Number.isNaN(t));
+    let view = [], X, Y, cur = -1;
+    // 要標出來的問題段落
+    const marks = [];
+    (d.events?.night || []).forEach((k) => {
+      if (!c.off) return;
+      const off = atHm(keyStart(k), c.off), on = atHm(keyStart(k) + DAYMS, c.on);
+      const base = hist.filter(([t]) => t >= off - 90 * 60e3 && t < off).pop() || hist.find(([t]) => t >= off && t < on);
+      const win = hist.filter(([t]) => t > (base ? base[0] : off) && t <= on);
+      if (base && win.length) { const lo = win.reduce((a, x) => (x[1] < a[1] ? x : a)); marks.push([base[0], lo[0], 'var(--drain)']); }
+    });
+    (d.events?.fast || []).forEach((k) => {
+      if (!c.dStart) return;
+      const p = pairDrain(hist, atHm(keyStart(k), c.dStart), atHm(keyStart(k), c.dEnd));
+      if (p) marks.push([p[1][0], p[2][0], 'var(--crit)']);
+    });
+    function draw() {
+      const W = fig.clientWidth, H = fig.clientHeight, L = 40, R = 10, TOP = 22, B = W < 520 ? 40 : 46;
+      const end = st.focus ? st.focus + DAYMS : dayStart(now) + DAYMS;
+      const start = st.focus ? st.focus - 6 * HR : end - st.range * DAYMS;
+      const pw = W - L - R, ph = H - TOP - B, pxDay = pw / ((end - start) / DAYMS);
+      X = (t) => L + ((t - start) / (end - start)) * pw;
+      Y = (v) => TOP + (1 - v / 100) * ph;
+      const vis = (a, b) => [Math.max(a, start), Math.min(b, end)];
+      const g = [`<defs><clipPath id="hclip"><rect x="${L}" y="${TOP - 8}" width="${pw}" height="${ph + 16}"/></clipPath></defs>`];
+      for (let d0 = dayStart(start) - DAYMS; d0 < end; d0 += DAYMS) {
+        const [a, b] = vis(d0, d0 + DAYMS);
+        if (weekend(d0) && b > a) g.push(`<rect x="${X(a)}" y="${TOP}" width="${X(b) - X(a)}" height="${ph}" fill="var(--wk-band)"/>`);
+      }
+      if (c.off) for (let d0 = dayStart(start) - DAYMS; d0 < end; d0 += DAYMS) {
+        const [a, b] = vis(atHm(d0, c.off), atHm(d0 + DAYMS, c.on));
+        if (b <= a) continue;
+        g.push(`<rect x="${X(a)}" y="${TOP}" width="${X(b) - X(a)}" height="${ph}" fill="var(--off-band)"/>`);
+        if (X(b) - X(a) > 44) g.push(`<text x="${(X(a) + X(b)) / 2}" y="${TOP + ph - 7}" font-size="11" fill="#7d879a" text-anchor="middle">斷電</text>`);
+      }
+      [[100, '#e3e9e5', ''], [c.low, 'var(--low)', '5 4'], [0, '#c9d3ce', '']].forEach(([v, col, dash]) => {
+        g.push(`<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${col}" ${dash ? `stroke-dasharray="${dash}"` : ''}/>`);
+        g.push(`<text x="${L - 6}" y="${Y(v) + 4}" font-size="11" fill="${v === c.low ? 'var(--low)' : '#8b958f'}" text-anchor="end">${v}%</text>`);
+      });
+      for (let d0 = dayStart(start); d0 < end; d0 += DAYMS) {
+        const [a, b] = vis(d0, d0 + DAYMS), w = X(b) - X(a), cx = (X(a) + X(b)) / 2;
+        if (d0 >= start) g.push(`<line x1="${X(d0)}" x2="${X(d0)}" y1="${TOP}" y2="${TOP + ph + 6}" stroke="#b9c6bf"/>`);
+        const today = d0 === dayStart(now), col = today ? 'var(--board)' : weekend(d0) ? '#a0896a' : '#5a6963', fw = today ? 700 : 500;
+        if (w >= 96) g.push(`<text x="${cx}" y="${H - 8}" font-size="13" font-weight="${fw}" fill="${col}" text-anchor="middle">${today ? '今天 ' : ''}${tMdw(d0)}</text>`);
+        else if (w >= 26) {
+          g.push(`<text x="${cx}" y="${H - 22}" font-size="11" font-weight="${fw}" fill="${col}" text-anchor="middle">${tp(d0).d === 1 || d0 <= start ? tMd(d0) : tp(d0).d}</text>`);
+          g.push(`<text x="${cx}" y="${H - 8}" font-size="11" fill="${col}" text-anchor="middle">${WKD[tp(d0).w]}</text>`);
+        }
+        if (pxDay >= 150) [6, 12, 18].forEach((h) => {
+          const t = d0 + h * HR; if (t <= start || t >= end) return;
+          g.push(`<line x1="${X(t)}" x2="${X(t)}" y1="${TOP}" y2="${TOP + ph}" stroke="#d9e1dc" stroke-dasharray="2 4"/>`);
+          g.push(`<text x="${X(t)}" y="${TOP + ph + 15}" font-size="10.5" fill="#8b958f" text-anchor="middle">${String(h).padStart(2, '0')}</text>`);
+        });
+      }
+      g.push('<g clip-path="url(#hclip)">');
+      view = hist.filter(([t]) => t >= start && t < end);
+      const i0 = Math.max(0, hist.findIndex(([t]) => t >= start) - 1);
+      let i1 = hist.length; for (let i = hist.length - 1; i >= 0; i--) if (hist[i][0] < end) { i1 = i + 2; break; }
+      const seg = hist.findIndex(([t]) => t >= start) < 0 ? hist.slice(-1) : hist.slice(i0, i1);
+      for (let i = 1; i < seg.length; i++) {
+        const [a, b] = [seg[i - 1], seg[i]], gap = b[0] - a[0] > 3 * HR;
+        g.push(`<line x1="${X(a[0])}" y1="${Y(a[1])}" x2="${X(b[0])}" y2="${Y(b[1])}" stroke="${gap ? '#a7b2ad' : 'var(--plot)'}" stroke-width="${gap ? 1.8 : 2.4}" ${gap ? 'stroke-dasharray="5 5"' : ''} stroke-linecap="round"/>`);
+      }
+      marks.forEach(([a, b, col]) => {
+        const p = hist.filter(([t]) => t >= a && t <= b);
+        if (p.length > 1) g.push(`<polyline points="${p.map(([t, v]) => `${X(t)},${Y(v)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".9"/>`);
+      });
+      if (view.length <= 70) view.forEach(([t, v]) => g.push(`<circle cx="${X(t)}" cy="${Y(v)}" r="2.6" fill="var(--plot)"/>`));
+      for (let d0 = dayStart(start); d0 < end + DAYMS; d0 += DAYMS) {
+        const nf = hist.find(([t]) => t >= atHm(d0 - DAYMS, c.nStart) && t <= atHm(d0, c.nEnd));
+        if (nf && nf[0] >= start && nf[0] < end && (pxDay >= 90 || nf[1] < c.nightFull)) g.push(`<circle cx="${X(nf[0])}" cy="${Y(nf[1])}" r="5.5" fill="#fff" stroke="var(--night)" stroke-width="2.5"/>`);
+      }
+      g.push('</g>');
+      if (now >= start && now < end) g.push(`<line x1="${X(now)}" x2="${X(now)}" y1="${TOP - 6}" y2="${TOP + ph}" stroke="var(--board)" stroke-width="1.5"/><text x="${X(now)}" y="${TOP - 9}" font-size="11" fill="var(--board)" text-anchor="${X(now) > W - 40 ? 'end' : 'middle'}">現在</text>`);
+      if (!view.length) {
+        const lastP = hist.filter(([t]) => t < start).pop();
+        g.push(`<text x="${L + pw / 2}" y="${TOP + ph * 0.22}" font-size="14" fill="#5a6963" text-anchor="middle">這段時間沒有回報</text>`);
+        if (lastP) g.push(`<text x="${L + pw / 2}" y="${TOP + ph * 0.22 + 20}" font-size="13" fill="#8b958f" text-anchor="middle">最後一筆：${tMdw(lastP[0])} ${tHm(lastP[0])} ${lastP[1]}%</text>`);
+      }
+      g.push('<g class="cursor"></g>');
+      svg.innerHTML = g.join('');
+      cur = -1; tip.classList.remove('on');
+    }
+    function show(i) {
+      if (!view.length) return;
+      cur = Math.max(0, Math.min(view.length - 1, i));
+      const [t, v] = view[cur], x = X(t), y = Y(v);
+      svg.querySelector('.cursor').innerHTML = `<line x1="${x}" x2="${x}" y1="${Y(100)}" y2="${Y(0)}" stroke="var(--ink)"/><circle cx="${x}" cy="${y}" r="6" fill="var(--ink)" stroke="#fff" stroke-width="2"/>`;
+      tip.innerHTML = `${tMdw(t)} ${tHm(t)}　<b>${v}%</b>`;
+      tip.classList.add('on');
+      const w = tip.offsetWidth;
+      tip.style.left = `${Math.max(w / 2, Math.min(fig.clientWidth - w / 2, x))}px`;
+      tip.style.top = `${Math.max(-34, y - 48)}px`;
+    }
+    const nearest = (px) => { let best = 0, bd = Infinity; view.forEach(([t], i) => { const dd = Math.abs(X(t) - px); if (dd < bd) { bd = dd; best = i; } }); return best; };
+    const pos = (e) => e.clientX - fig.getBoundingClientRect().left;
+    let down = false;
+    fig.addEventListener('pointerdown', (e) => { down = true; show(nearest(pos(e))); });
+    fig.addEventListener('pointermove', (e) => { if (down || e.pointerType === 'mouse') show(nearest(pos(e))); });
+    fig.addEventListener('pointerup', () => { down = false; });
+    fig.addEventListener('pointercancel', () => { down = false; });
+    fig.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); show(cur < 0 ? view.length - 1 : cur + (e.key === 'ArrowLeft' ? -1 : 1));
+    });
+    box.addEventListener('click', (e) => {
+      const rb = e.target.closest('[data-range]'), tr = e.target.closest('tr[data-day]'), more = e.target.closest('[data-more]');
+      if (rb) { const n = +rb.dataset.range; st.focus = null; if (n) st.range = n; }
+      else if (tr) { const d0 = +tr.dataset.day; st.focus = st.focus === d0 ? null : d0; }
+      else if (more) st.all = !st.all;
+      else return;
+      box.outerHTML = chartBlock(d);
+      mountChart(d);
+      if (tr) document.querySelector('#detailBody .hfig')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+    draw();
+    new ResizeObserver(() => { if (fig.isConnected) draw(); }).observe(fig);
   }
 
   function advice(d) {
@@ -412,9 +602,10 @@
       </dl>
       ${evidence(d).map((e) => `<p class="evid">📌 ${esc(e)}</p>`).join('')}
       <div class="advice">💡 ${advice(d)}</div>
-      ${notesBox(d)}
-      ${chart(d.history)}`;
+      ${chartBlock(d)}
+      ${notesBox(d)}`;
     if (!dlg.open) dlg.showModal();
+    mountChart(d);
     dlg.scrollTop = scroll;
   }
 

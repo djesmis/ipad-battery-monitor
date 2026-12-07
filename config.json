@@ -134,5 +134,12 @@
   "_push說明": "（需在 GitHub Variables 設 JAMF_SEND_UPDATE_INVENTORY=1 才會送）白天照 JAMF_UPDATE_INTERVAL_MIN（預設 30 分鐘）請平板回報；斷電時段只在中間叫一次；復電後第一輪一定叫，之後恢復正常。超過 skipAsleepHours 小時沒連線的平板只在復電後那一輪叫。",
   "push": {
     "skipAsleepHours": 24
+  },
+  "_restart說明": "每天定時重新開機：關掉開著的影片、沒結束的課堂。at 是時間（在這之後 40 分鐘內的第一輪送一次，一天一次）；carts 是要重開的車，整車都重開（含放在車上的老師機）。要暫停就把 carts 改成 []。需要 Jamf 帳號有「重新開機」指令的權限。",
+  "restart": {
+    "at": "18:00",
+    "carts": [
+      "K"
+    ]
   }
 }

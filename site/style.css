@@ -357,11 +357,14 @@ main { padding: clamp(18px, 2.4vw, 32px) 0 48px; display: grid; gap: clamp(16px,
 .push-log { margin-top: 18px; border-top: 1px dashed var(--line); padding-top: 12px; }
 .push-log summary { cursor: pointer; font-weight: 700; color: var(--ink); }
 .push-log summary:focus-visible { outline: 3px solid var(--watch); outline-offset: 2px; }
-.push-table { width: 100%; max-width: 640px; border-collapse: collapse; font-size: var(--fs-sm); margin-top: 8px; font-variant-numeric: tabular-nums; }
+.push-table { width: 100%; max-width: 760px; border-collapse: collapse; font-size: var(--fs-sm); margin-top: 8px; font-variant-numeric: tabular-nums; }
 .push-table th, .push-table td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
 .push-table th { color: var(--muted); font-weight: 600; }
 .push-table tr.is-night td { background: #f1eefb; }
 .push-table tr.is-night td:nth-child(2) { color: var(--night); font-weight: 700; }
+.push-table td:nth-child(-n+2) { white-space: nowrap; }
+.push-table tr.is-restart td { background: #e8f3ec; }
+.push-table tr.is-restart td:nth-child(2) { color: var(--board); font-weight: 700; }
 .push-table tr.is-err td { color: var(--crit); }
 @media print { .push-log { display: none; } }
 

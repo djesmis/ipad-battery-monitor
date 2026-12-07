@@ -7,7 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz9'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz10'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -278,7 +278,7 @@
     if (!log.length) { $('#pushLog').innerHTML = '<div class="empty">還沒有紀錄。GitHub 的 Variables 要設定 JAMF_SEND_UPDATE_INVENTORY = 1，系統才會叫平板回報。</div>'; return; }
     const night = new Set(['斷電前', '半夜', '復電後']);
     $('#pushLog').innerHTML = `<table class="push-table"><thead><tr><th>時間</th><th>種類</th><th>送出</th><th>之後有回報</th></tr></thead><tbody>
-      ${log.map((e) => `<tr class="${night.has(e.kind) ? 'is-night' : ''}${e.error ? ' is-err' : ''}"><td>${when(e.at)}</td><td>${esc(e.kind || '')}</td>
+      ${log.map((e) => `<tr class="${night.has(e.kind) ? 'is-night' : ''}${String(e.kind || '').startsWith('重開機') ? 'is-restart' : ''}${e.error ? ' is-err' : ''}"><td>${when(e.at)}</td><td>${esc(e.kind || '')}</td>
         <td>${e.error ? esc(e.error) : `${e.sent} 台`}</td>
         <td>${e.error ? '—' : `${e.replied ?? 0} 台${e.sent ? `（${Math.round(((e.replied ?? 0) / e.sent) * 100)}%）` : ''}`}</td></tr>`).join('')}
       </tbody></table>`;

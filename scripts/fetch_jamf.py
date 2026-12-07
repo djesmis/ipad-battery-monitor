@@ -550,6 +550,33 @@ def write_step_summary(entries, now):
         pass
 
 
+def restart_targets(devs, now, last_restart):
+    """大忠版：每天定時重新開機（關掉開著的影片、沒結束的課堂）。
+    config.json 的 restart：{"at": "18:00", "carts": ["K"]}。在 at 之後 40 分鐘內的第一輪送一次，一天只送一次；
+    其他時間就算有人手動觸發執行，也不會送。回傳要重開的 id 清單（逗號分隔），這輪不送就回傳 None。"""
+    rc = CFG.get("restart") or {}
+    carts = {str(c).upper() for c in rc.get("carts") or []}
+    if not rc.get("at") or not carts:
+        return None
+    h, m = (int(x) for x in str(rc["at"]).split(":"))
+    local = now.astimezone(TPE)
+    start = local.replace(hour=h, minute=m, second=0, microsecond=0)
+    if not (start <= local < start + dt.timedelta(minutes=40)):
+        return None
+    if last_restart and last_restart.astimezone(TPE) >= start:
+        return None  # 今天已經送過
+    ids = []
+    for d in devs:
+        g = d.get("general") or {}
+        name = g.get("displayName") or ""
+        if not g.get("managed") or is_excluded(name):
+            continue
+        cart = classify((d.get("userAndLocation") or {}).get("username") or "", name)[0]
+        if str(cart).upper() in carts:  # 整車：學生機和放在車上的老師機都算
+            ids.append(str(d["mobileDeviceId"]))
+    return ",".join(ids)
+
+
 def load_notes():
     """大忠版：讀「平板維修備註簿」（Google 試算表發布成 CSV）。讀不到就略過，不影響其他功能。"""
     url = (CFG.get("notes") or {}).get("csvUrl")
@@ -705,6 +732,25 @@ def main():
                     push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 {type(e).__name__}"})
             else:
                 log(f"距上次請平板回報不到 {interval:.0f} 分鐘，這次略過")
+        # 大忠版：每天定時重新開機（config.json 的 restart）
+        last_restart = parse_time(prev.get("restartAt"))
+        rids = restart_targets(devs, now, last_restart)
+        if rids is not None:
+            n = rids.count(",") + 1 if rids else 0
+            carts = "、".join((CFG.get("restart") or {}).get("carts") or [])
+            try:
+                if rids:
+                    jamf.post(f"/JSSResource/mobiledevicecommands/command/RestartDevice/id/{rids}", raw=True)
+                    log(f"已請 {carts} 車 {n} 台平板重新開機")
+                last_restart = now
+                push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": n})
+            except urllib.error.HTTPError as e:
+                log("送出重新開機指令失敗：", e.code)
+                push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": 0,
+                                 "error": f"送出失敗 HTTP {e.code}" + ("（Jamf 帳號沒有重新開機的權限）" if e.code in (401, 403) else "")})
+            except Exception as e:
+                log("送出重新開機指令失敗：", type(e).__name__)
+                push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": 0, "error": f"送出失敗 {type(e).__name__}"})
     finally:
         jamf.logout()
 
@@ -734,6 +780,7 @@ def main():
         "devices": devices,
         "alerted": notify(devices, prev, now),
         "inventoryCommandAt": iso(last_cmd),
+        "restartAt": iso(last_restart),
         "pushLog": push_log,
     }
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)

@@ -125,6 +125,68 @@ class Jamf:
     def post(self, path, raw=False):
         return self._req("POST", path, {"Authorization": "Bearer " + self.token, "Accept": "application/json"}, b"", raw=raw)
 
+    def post_json(self, path, payload):
+        return self._req("POST", path, {"Authorization": "Bearer " + self.token, "Accept": "application/json",
+                                        "Content-Type": "application/json"}, json.dumps(payload).encode())
+
+    def management_ids(self, devs):
+        """平板的 managementId（新版 MDM 指令要用）。inventory 詳細資料裡有就直接用，沒有再查平板清單。"""
+        out = {}
+        for d in devs:
+            mid = d.get("managementId") or (d.get("general") or {}).get("managementId")
+            if mid:
+                out[str(d["mobileDeviceId"])] = mid
+        if len(out) < len(devs):
+            page = 0
+            while True:
+                r = self.get(f"/api/v2/mobile-devices?page={page}&page-size=500")
+                for x in r.get("results") or []:
+                    if x.get("managementId"):
+                        out.setdefault(str(x["id"]), x["managementId"])
+                if (page + 1) * 500 >= r.get("totalCount", 0) or not r.get("results"):
+                    break
+                page += 1
+        return out
+
+    def restart(self, ids, devs):
+        """大忠版：用 Jamf Pro API 送重新開機（Classic API 的 RestartDevice 已淘汰，會回 HTTP 400）。
+        回傳 (成功台數, 錯誤說明或 '')。整批失敗時改成一台一台送，找出是哪幾台不行。"""
+        mids = self.management_ids([d for d in devs if str(d["mobileDeviceId"]) in ids])
+        want = [i for i in ids if i in mids]
+        missing = len(ids) - len(want)
+
+        def send(batch):
+            self.post_json("/api/v2/mdm/commands", {"clientData": [{"managementId": mids[i]} for i in batch],
+                                                     "commandData": {"commandType": "RESTART_DEVICE"}})
+
+        def why(e):
+            try:
+                body = e.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                body = ""
+            return f"HTTP {e.code}" + (f"：{body}" if body else "") + ("（Jamf 帳號沒有重新開機的權限）" if e.code in (401, 403) else "")
+
+        try:
+            if want:
+                send(want)
+            return len(want), (f"{missing} 台查不到 managementId" if missing else "")
+        except urllib.error.HTTPError as e:
+            first = why(e)
+            if e.code in (401, 403):
+                return 0, first
+        ok, bad = 0, []
+        for i in want:
+            try:
+                send([i])
+                ok += 1
+            except urllib.error.HTTPError:
+                bad.append(i)
+        name = {str(d["mobileDeviceId"]): (d.get("general") or {}).get("displayName") or "" for d in devs}
+        note = first if not ok else f"{len(bad)} 台送不出去：" + "、".join(name.get(i, i) for i in bad[:8])
+        if missing:
+            note += f"；{missing} 台查不到 managementId"
+        return ok, note
+
     def logout(self):
         try:
             if self.token and self.kind == "basic":  # OAuth 權杖會自己過期，不必登出
@@ -202,7 +264,7 @@ def night_date(t: dt.datetime):
 
 
 def last_window(now, start_hm, end_hm):
-    """最近一次已開始的時段，例如 18:30～隔天 07:50；回傳（開始, 結束）。"""
+    """最近一次已開始的時段，例如 18:40～隔天 07:50；回傳（開始, 結束）。"""
     local = now.astimezone(TPE)
     start = local.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
     if start > local:
@@ -358,7 +420,7 @@ def build(devs, prev, now):
         pts = [(parse_time(t), b) for t, b in hist]
         extra = {}
         if KEEP_NIGHT and kind == "student":
-            # 大忠版：斷電後到隔天早上（18:30～07:50）的「第一筆」回報就是前一天充到多少；
+            # 大忠版：斷電後到隔天早上（18:40～07:50）的「第一筆」回報就是前一天充到多少；
             # 不到門檻就標記，保留到下一次斷電，早上開始回升只註明、不取消
             ws, we = last_window(now, NIGHT_START, NIGHT_END)
             win = [(t, b) for t, b in pts if ws <= t <= min(we, now)]
@@ -370,7 +432,7 @@ def build(devs, prev, now):
                 if later and later[-1][1] >= win[0][1] + 2:
                     extra["nightRecovered"] = [iso(later[-1][0]), later[-1][1]]
         if POWER and kind != "other":
-            # 夜間耗電：斷電期間（18:30～06:40）電量一直掉 → 螢幕沒自動鎖定、開著影片或直播
+            # 夜間耗電：斷電期間（18:40～06:40）電量一直掉 → 螢幕沒自動鎖定、開著影片或直播
             ps, pe = last_window(now, POWER[0], POWER[1])
             pw = [(t, b) for t, b in pts if ps <= t <= min(pe, now)]
             # 起點：斷電前 90 分鐘內最後一筆（斷電前那一輪回報）；沒有的話用斷電後第一筆
@@ -523,11 +585,15 @@ def update_push_log(log_list, devices, now, keep_days=14):
             ts.add(d["reportedAt"])
         times.append(sorted(parse_time(t) for t in ts if parse_time(t)))
     cut = now - dt.timedelta(hours=FULL_HOURS - 6)  # 更早的紀錄已經精簡過，回報數沿用當時算的
-    for i, e in enumerate(entries):
+    asks = [e for e in entries if not str(e.get("kind", "")).startswith("重開機")]
+    for e in entries:
+        if str(e.get("kind", "")).startswith("重開機"):
+            e.pop("replied", None)  # 重開機不是請回報，不算回報數
+    for i, e in enumerate(asks):
         a = parse_time(e["at"])
         if a < cut and "replied" in e:
             continue
-        b = parse_time(entries[i + 1]["at"]) if i + 1 < len(entries) else now
+        b = parse_time(asks[i + 1]["at"]) if i + 1 < len(asks) else now
         e["replied"] = sum(1 for ts in times if any(a <= t < b for t in ts))
     return entries
 
@@ -736,18 +802,23 @@ def main():
         last_restart = parse_time(prev.get("restartAt"))
         rids = restart_targets(devs, now, last_restart)
         if rids is not None:
-            n = rids.count(",") + 1 if rids else 0
+            ids = rids.split(",") if rids else []
             carts = "、".join((CFG.get("restart") or {}).get("carts") or [])
+            kind = f"重開機（{carts} 車）"
             try:
-                if rids:
-                    jamf.post(f"/JSSResource/mobiledevicecommands/command/RestartDevice/id/{rids}", raw=True)
-                    log(f"已請 {carts} 車 {n} 台平板重新開機")
-                last_restart = now
-                push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": n})
+                ok, note = jamf.restart(ids, devs) if ids else (0, "")
+                log(f"已請 {carts} 車 {ok}/{len(ids)} 台平板重新開機" + (f"（{note}）" if note else ""))
+                if ok or not ids:
+                    last_restart = now
+                    entry = {"at": iso(now), "kind": kind, "sent": ok}
+                    if note:
+                        entry["note"] = note
+                    push_log.append(entry)
+                else:
+                    push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 {note}"})
             except urllib.error.HTTPError as e:
                 log("送出重新開機指令失敗：", e.code)
-                push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": 0,
-                                 "error": f"送出失敗 HTTP {e.code}" + ("（Jamf 帳號沒有重新開機的權限）" if e.code in (401, 403) else "")})
+                push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 HTTP {e.code}"})
             except Exception as e:
                 log("送出重新開機指令失敗：", type(e).__name__)
                 push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": 0, "error": f"送出失敗 {type(e).__name__}"})

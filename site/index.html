@@ -31,7 +31,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Huninn&family=Noto+Sans+TC:wght@400;500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=1.4.6-dz11">
+<link rel="stylesheet" href="style.css?v=1.4.6-dz13">
 </head>
 <body>
 <header class="top">
@@ -59,7 +59,7 @@
     <div class="panel-head">
       <div>
         <h2>🔧 今天要去檢查的平板</h2>
-        <p class="hint">學生充電車的平板，電量偏低或半夜沒充飽，多半是充電線沒插好或壞了。檢查完可以打勾，勾會一直保留到今天 18:30 斷電；如果之後又出現新的問題，會自動取消、重新列出。</p>
+        <p class="hint">學生充電車的平板，電量偏低或半夜沒充飽，多半是充電線沒插好或壞了。檢查完可以打勾，勾會一直保留到今天 18:40 斷電；如果之後又出現新的問題，會自動取消、重新列出。</p>
       </div>
       <div class="controls">
         <div class="seg" id="groupBy" role="group" aria-label="分組方式">
@@ -120,7 +120,7 @@
     <ol>
       <li><strong>每 30 分鐘自動抓一次</strong>：系統自動登入 Jamf，讀取全校平板的最新電量，不用再每天手動登入查。</li>
       <li><strong>每次都請平板主動回報</strong>：每次抓資料時，系統也會請所有平板馬上回報電量；有開機、連上 Wi-Fi 的平板幾分鐘內就會回報，下一次抓資料（約 30 分鐘後）就會顯示在網頁上。關機、沒連網的平板回報不了，所以每台都會標示「多久前回報」，時間越久越不準。</li>
-      <li><strong>早上檢查有沒有充電</strong>：充電車 18:30 斷電後到隔天 <b data-t="nightEnd">7:50</b> 前的第一筆回報，就是前一天充到多少；不到 <b data-t="nightFull">80</b>% 就標記「半夜沒充飽」，保留一整天，早上開始回升只會註明、不會消失。</li>
+      <li><strong>早上檢查有沒有充電</strong>：充電車 18:40 斷電後到隔天 <b data-t="nightEnd">7:50</b> 前的第一筆回報，就是前一天充到多少；不到 <b data-t="nightFull">80</b>% 就標記「半夜沒充飽」，保留一整天，早上開始回升只會註明、不會消失。</li>
       <li><strong>夜間耗電</strong>：斷電期間電量掉超過 <b data-t="nightDrain">10</b>%，多半是螢幕沒自動鎖定，或開著影片、直播。</li>
       <li><strong>白天耗電</strong>：當作使用量來看；每小時掉超過 <b data-t="fastDrain">20</b>%、而且是同車其他平板的 2 倍以上，才算異常。累積 2 天以上列入電池觀察名單。</li>
       <li><strong>其他提醒</strong>：低於 <b data-t="low">50</b>% 要追蹤、低於 <b data-t="critical">20</b>% 是危險；連續兩次回報都低於 <b data-t="low">50</b>% 沒回升，可能是充電線出問題。</li>
@@ -151,7 +151,7 @@
     <p class="site-credit">Made with <span class="site-credit__heart" aria-label="愛心">❤️</span> by
       <a href="https://cagoooo.github.io/Akai/" target="_blank" rel="noopener noreferrer" class="site-credit__author">阿凱老師</a>
       <span class="footer-school"><span class="footer-dot" aria-hidden="true">・</span><span data-school="fullName">桃園市八德區大忠國民小學</span></span></p>
-    <p class="version-tag">v1.4.6-dz11</p>
+    <p class="version-tag">v1.4.6-dz13</p>
   </div>
 </footer>
 
@@ -162,6 +162,6 @@
   <button type="button" class="btn-update" id="updateNow">立即更新</button>
   <button type="button" class="btn-later" id="updateLater" aria-label="稍後再說">稍後</button>
 </div>
-<script src="app.js?v=1.4.6-dz11"></script>
+<script src="app.js?v=1.4.6-dz13"></script>
 </body>
 </html>

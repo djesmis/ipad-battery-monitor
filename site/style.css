@@ -417,3 +417,17 @@ main { padding: clamp(18px, 2.4vw, 32px) 0 48px; display: grid; gap: clamp(16px,
   .days td.n::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); }
 }
 @media print { .hist { display: none; } }
+
+/* 待檢查清單：依車號／依問題切換 */
+.seg { display: inline-flex; background: var(--card); border: 1.5px solid var(--line); border-radius: 999px; padding: 3px; }
+.seg button { border: 0; background: transparent; font: inherit; font-size: var(--fs-sm); color: var(--muted); border-radius: 999px; padding: 5px 14px; min-height: 36px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--board); color: #fff; font-weight: 700; }
+.seg button:focus-visible { outline: 3px solid var(--chalk-yellow); outline-offset: 2px; }
+.tc-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--gc); display: inline-block; align-self: center; }
+.todo-how { grid-column: 1 / -1; margin: -4px 0 2px; font-size: var(--fs-sm); color: var(--ink); line-height: 1.6; }
+.todo-how span { display: block; color: var(--muted); font-size: 13px; }
+.todo-jump { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+.todo-jump button { display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: var(--fs-sm); border: 1.5px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 6px 14px; min-height: 40px; cursor: pointer; }
+.todo-jump button b { color: var(--gc); font-size: 1.05em; }
+.todo-jump button:focus-visible { outline: 3px solid var(--chalk-yellow); outline-offset: 2px; }
+.todo-cart[id] { scroll-margin-top: 90px; }

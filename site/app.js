@@ -7,7 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz10'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz11'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -28,7 +28,7 @@
   const NOTE_DONE = new Set(['已處理', '完成', '已完成', '結案']);
   const NOTE_TYPES = ['夜間耗電', '電池', '充電', '螢幕', '其他'];
   let done = load(DONE_KEY, {});
-  const pref = Object.assign({ showTeacher: false, hideDone: false }, load(PREF_KEY, {}));
+  const pref = Object.assign({ showTeacher: false, hideDone: false, groupBy: 'cart' }, load(PREF_KEY, {}));
 
   function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無痕模式 */ } }
@@ -174,18 +174,44 @@
   const staleDays = () => Math.round(data.thresholds.staleHours / 24);
   const nightRange = () => `${(data.thresholds.nightStart || '00:00').replace(/^0(\d):/, '$1:')}–${(data.thresholds.nightEnd || '07:30').replace(/^0(\d):/, '$1:')}`;
 
+  // 「依問題」分組：每台只放在最主要的一類，其他問題仍顯示在標籤上
+  const PROB_GROUPS = [
+    { f: 'night', t: '半夜沒充飽', how: '昨晚沒充到電：先看整台車有沒有通電、定時器有沒有跑掉，再看充電線有沒有插好。' },
+    { f: 'critical', t: '電量危險', how: '下一堂課可能撐不住，請馬上接上充電。' },
+    { f: 'persist', t: '連續低電量', how: '好幾次回報都很低：充電線或充電孔可能壞了，換一條線或換一格試試。' },
+    { f: 'low', t: '電量偏低', how: '確認有插好、螢幕出現充電閃電符號。' },
+    { f: 'nightDrain', t: '夜間耗電', how: '晚上開著 App 或課堂：關閉開著的 App，開啟「自動鎖定」。' },
+  ];
+  const mainProblem = (d) => (PROB_GROUPS.find((g) => d.flags.includes(g.f)) || PROB_GROUPS[PROB_GROUPS.length - 1]).f;
+  function groupedTodo(items) {
+    if (pref.groupBy !== 'problem') return items.map((d) => ({ d, key: d.cartLabel || '其他' }));
+    return PROB_GROUPS.flatMap((g) => items.filter((d) => mainProblem(d) === g.f).map((d) => ({ d, key: g.f })));
+  }
   function renderTodo() {
     let items = todoItems();
     const allCount = items.length;
     if (pref.hideDone) items = items.filter((d) => !isDone(d));
-    let lastCart = null;
-    const head = (d) => {
-      if (d.cartLabel === lastCart) return '';
-      lastCart = d.cartLabel;
-      const list = items.filter((x) => x.cartLabel === d.cartLabel), left = list.filter((x) => !isDone(x)).length;
-      return `<h3 class="todo-cart">${esc(d.cartLabel || '其他')}<small>${list.length} 台${left < list.length ? `・還有 ${left} 台沒檢查` : ''}</small></h3>`;
+    document.querySelectorAll('#groupBy [data-g]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.g === pref.groupBy)));
+    const rows = groupedTodo(items);
+    let lastKey = null;
+    const head = (key) => {
+      if (key === lastKey) return '';
+      lastKey = key;
+      const list = rows.filter((r) => r.key === key).map((r) => r.d), left = list.filter((x) => !isDone(x)).length;
+      const count = `${list.length} 台${left < list.length ? `・還有 ${left} 台沒檢查` : ''}`;
+      if (pref.groupBy !== 'problem') return `<h3 class="todo-cart">${esc(key)}<small>${count}</small></h3>`;
+      const g = PROB_GROUPS.find((x) => x.f === key);
+      const byCart = new Map();
+      list.forEach((d) => byCart.set(d.cartLabel || '其他', (byCart.get(d.cartLabel || '其他') || 0) + 1));
+      const carts = [...byCart].map(([c, n]) => `${c.replace(/（.*）/, '')} ${n}`).join('、');
+      return `<h3 class="todo-cart" id="tg-${key}" style="--gc:${FLAG[key].c}"><span class="tc-dot"></span>${esc(g.t)}<small>${count}</small></h3>
+        <p class="todo-how">${esc(g.how)}<span>分布：${esc(carts)}</span></p>`;
     };
-    $('#todoList').innerHTML = items.length ? items.map((d) => `${head(d)}
+    // 依問題：最上面放各類台數，點一下跳到那一類（手機上不用一直往下滑）
+    const jump = pref.groupBy === 'problem' && rows.length ? `<nav class="todo-jump" aria-label="跳到問題類別">${PROB_GROUPS
+      .map((g) => [g, rows.filter((r) => r.key === g.f).length]).filter(([, n]) => n)
+      .map(([g, n]) => `<button type="button" data-jump="${g.f}" style="--gc:${FLAG[g.f].c}"><span class="tc-dot"></span>${g.t}<b>${n}</b></button>`).join('')}</nav>` : '';
+    $('#todoList').innerHTML = rows.length ? jump + rows.map(({ d, key }) => `${head(key)}
       <div class="todo ${isDone(d) ? 'done' : ''}" style="--c:${todoColor(d)}">
         ${batt(d, todoColor(d))}
         <button class="open" data-id="${d.id}" type="button">
@@ -664,10 +690,24 @@
   $('#hideDone').checked = pref.hideDone;
   $('#showTeacher').addEventListener('change', (e) => { pref.showTeacher = e.target.checked; save(PREF_KEY, pref); renderTodo(); });
   $('#hideDone').addEventListener('change', (e) => { pref.hideDone = e.target.checked; save(PREF_KEY, pref); renderTodo(); });
+  $('#todoList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-jump]'); if (!b) return;
+    document.getElementById(`tg-${b.dataset.jump}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('#groupBy').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-g]'); if (!b) return;
+    pref.groupBy = b.dataset.g; save(PREF_KEY, pref); renderTodo();
+  });
   $('#reload').addEventListener('click', () => { fetchData().then((ok) => toast(ok ? '已重新讀取資料' : '讀取失敗，請稍後再試')); });
   $('#copyList').addEventListener('click', async () => {
     const items = todoItems().filter((d) => !isDone(d));
-    const text = items.length ? [`iPad 電量待檢查（${when(data.generatedAt)}）`, ...items.map((d) => `・${where(d)}：${d.battery}%（${d.flags.filter((f) => FLAG[f]).map((f) => FLAG[f].t).join('、')}）`)].join('\n') : '目前沒有需要檢查的平板';
+    const lines = [`iPad 電量待檢查（${when(data.generatedAt)}）`];
+    let last = null;
+    groupedTodo(items).forEach(({ d, key }) => {
+      if (key !== last) { last = key; lines.push('', `【${pref.groupBy === 'problem' ? FLAG[key].t : key}】`); }
+      lines.push(`・${where(d)}：${d.battery}%（${d.flags.filter((f) => FLAG[f]).map((f) => FLAG[f].t).join('、')}）`);
+    });
+    const text = items.length ? lines.join('\n') : '目前沒有需要檢查的平板';
     try { await navigator.clipboard.writeText(text); toast(`已複製 ${items.length} 台的清單，可以貼到 LINE`); } catch { toast('複製失敗，請手動選取'); }
   });
 

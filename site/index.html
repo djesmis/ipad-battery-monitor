@@ -31,7 +31,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Huninn&family=Noto+Sans+TC:wght@400;500;700&display=swap">
-<link rel="stylesheet" href="style.css?v=1.4.6-dz10">
+<link rel="stylesheet" href="style.css?v=1.4.6-dz11">
 </head>
 <body>
 <header class="top">
@@ -62,6 +62,10 @@
         <p class="hint">學生充電車的平板，電量偏低或半夜沒充飽，多半是充電線沒插好或壞了。檢查完可以打勾，勾會一直保留到今天 18:30 斷電；如果之後又出現新的問題，會自動取消、重新列出。</p>
       </div>
       <div class="controls">
+        <div class="seg" id="groupBy" role="group" aria-label="分組方式">
+          <button type="button" data-g="cart" aria-pressed="true">依車號</button>
+          <button type="button" data-g="problem" aria-pressed="false">依問題</button>
+        </div>
         <label class="chk"><input type="checkbox" id="showTeacher"> 包含老師機</label>
         <label class="chk"><input type="checkbox" id="hideDone"> 隱藏已檢查</label>
         <button class="btn" id="copyList" type="button">📋 複製清單</button>
@@ -147,7 +151,7 @@
     <p class="site-credit">Made with <span class="site-credit__heart" aria-label="愛心">❤️</span> by
       <a href="https://cagoooo.github.io/Akai/" target="_blank" rel="noopener noreferrer" class="site-credit__author">阿凱老師</a>
       <span class="footer-school"><span class="footer-dot" aria-hidden="true">・</span><span data-school="fullName">桃園市八德區大忠國民小學</span></span></p>
-    <p class="version-tag">v1.4.6-dz10</p>
+    <p class="version-tag">v1.4.6-dz11</p>
   </div>
 </footer>
 
@@ -158,6 +162,6 @@
   <button type="button" class="btn-update" id="updateNow">立即更新</button>
   <button type="button" class="btn-later" id="updateLater" aria-label="稍後再說">稍後</button>
 </div>
-<script src="app.js?v=1.4.6-dz10"></script>
+<script src="app.js?v=1.4.6-dz11"></script>
 </body>
 </html>

@@ -7,7 +7,7 @@
   const REFRESH_MS = 5 * 60 * 1000;
   // 每 30 分鐘抓一次；保留排程與發布延遲空間，超過 70 分鐘才提醒「可能延遲」
   const STALE_DATA_MIN = 70;
-  const APP_VERSION = '1.4.6-dz13'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
+  const APP_VERSION = '1.4.6-dz15'; // 改版時同步改 sw.js、version.json、index.html 的 ?v=
   const FLAG = {
     critical: { t: '電量危險', c: 'var(--crit)' },
     low: { t: '電量偏低', c: 'var(--low)' },
@@ -123,6 +123,7 @@
       dataReadFailed = true;
       st.className = 'status error';
       $('#statusText').textContent = data ? '讀取資料失敗，目前顯示上次資料，稍後會自動再試' : '讀取資料失敗，稍後會自動再試';
+      if (!data) $('#tiles').innerHTML = '<p class="empty">暫時讀不到電量資料，請稍後按「重新整理」再試一次。</p>';
       return false;
     }
   }
@@ -160,6 +161,14 @@
 
   function renderTiles() {
     const s = data.summary, th = data.thresholds;
+    const icons = [
+      '<path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 13 2 2 4-4"/>',
+      '<path d="M20 15A8 8 0 0 1 9 4a8 8 0 1 0 11 11Z"/><path d="M17 3v4m-2-2h4"/>',
+      '<rect x="3" y="7" width="17" height="10" rx="2"/><path d="M22 10v4m-10-5-3 4h5l-3 4"/>',
+      '<path d="M3 17h4l3-10 4 14 3-10h4"/>',
+      '<path d="m3 3 18 18M5 8a13 13 0 0 1 3-2m4-1a14 14 0 0 1 9 3M6 12a10 10 0 0 1 6-2m4 1 2 1m-9 4a5 5 0 0 1 6 0"/><circle cx="12" cy="20" r="1"/>',
+    ];
+    const backgrounds = ['#eaf1e3', '#f0ecf7', '#f9eaf0', '#fbf0dc', '#eaf0f5'];
     const tiles = [
       { n: s.needCheck, l: '學生機要檢查', sub: '充電車上電量有狀況', c: 'var(--brand)', go: '#todo' },
       { n: data.devices.filter((d) => d.flags.includes('night')).length, l: '半夜沒充飽', sub: `${nightRange()} 第一筆不到 ${th.nightFull}%`, c: 'var(--night)', go: '#todo' },
@@ -167,8 +176,8 @@
       { n: (s.fastDrain || 0) + (s.batteryWatch || 0), l: '耗電觀察', sub: `白天耗電快 ${s.fastDrain || 0}・電池觀察 ${s.batteryWatch || 0}`, c: 'var(--watch)', go: '#usage' },
       { n: s.stale, l: `${staleDays()} 天以上沒回報`, sub: '電量資料已過期', c: 'var(--stale)', go: '#staleList' },
     ];
-    $('#tiles').innerHTML = tiles.map((t, i) => `<button class="tile" data-go="${t.go}" style="--c:${t.c}"><div class="num">${t.n}</div><div class="lbl">${t.l}</div><small>${t.sub}</small></button>`).join('');
-    $('#tiles').querySelectorAll('.tile').forEach((b) => b.addEventListener('click', () => document.querySelector(b.dataset.go).scrollIntoView({ behavior: 'smooth', block: 'start' })));
+    $('#tiles').innerHTML = tiles.map((t, i) => `<button class="tile" type="button" data-go="${t.go}" style="--c:${t.c};--tile-bg:${backgrounds[i]}"><span class="tile-top" aria-hidden="true"><span class="tile-icon"><svg viewBox="0 0 24 24" focusable="false">${icons[i]}</svg></span><span class="tile-arrow">↗</span></span><span class="num">${t.n}</span><span class="tile-unit">台</span><div class="lbl">${t.l}</div><small>${t.sub}</small></button>`).join('');
+    $('#tiles').querySelectorAll('.tile').forEach((b) => b.addEventListener('click', () => document.querySelector(b.dataset.go).scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })));
   }
 
   const staleDays = () => Math.round(data.thresholds.staleHours / 24);
@@ -694,7 +703,7 @@
   $('#hideDone').addEventListener('change', (e) => { pref.hideDone = e.target.checked; save(PREF_KEY, pref); renderTodo(); });
   $('#todoList').addEventListener('click', (e) => {
     const b = e.target.closest('[data-jump]'); if (!b) return;
-    document.getElementById(`tg-${b.dataset.jump}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById(`tg-${b.dataset.jump}`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
   });
   $('#groupBy').addEventListener('click', (e) => {
     const b = e.target.closest('[data-g]'); if (!b) return;

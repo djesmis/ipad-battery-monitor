@@ -11,28 +11,43 @@ var WORKFLOW = 'monitor.yml';
 var EVERY_MINUTES = 30;
 var TRIGGER_TAG = 'every-' + EVERY_MINUTES + 'm';  // 觸發器的頻率改了，這個標記就會不同
 
-/** 由觸發器呼叫：請 GitHub 跑一次監控流程 */
+/** 由觸發器呼叫：請 GitHub 跑一次監控流程。
+ *  大忠版：Google 偶爾連不上 GitHub（「無法開啟網址」），會整輪漏掉；
+ *  所以失敗時隔 20 秒再試，最多 3 次。成功一次就停，不會多叫。 */
 function tick() {
   ensureTrigger_();
   var token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN');
   if (!token) throw new Error('尚未設定 GITHUB_TOKEN');
-  var res = UrlFetchApp.fetch('https://api.github.com/repos/' + REPO + '/actions/workflows/' + WORKFLOW + '/dispatches', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      Authorization: 'Bearer ' + token,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28'
-    },
-    payload: JSON.stringify({ ref: 'main' }),
-    muteHttpExceptions: true
-  });
-  var code = res.getResponseCode();
-  if (code !== 204) {
-    // 丟出錯誤，讓 Apps Script 的「執行項目」與失敗通知信看得到
-    throw new Error('啟動失敗 HTTP ' + code + '：' + res.getContentText().slice(0, 200));
+  var url = 'https://api.github.com/repos/' + REPO + '/actions/workflows/' + WORKFLOW + '/dispatches';
+  var lastError = '';
+  for (var attempt = 1; attempt <= 3; attempt++) {
+    try {
+      var res = UrlFetchApp.fetch(url, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28'
+        },
+        payload: JSON.stringify({ ref: 'main' }),
+        muteHttpExceptions: true
+      });
+      var code = res.getResponseCode();
+      if (code === 204) {
+        console.log('已請 GitHub 更新電量' + (attempt > 1 ? '（第 ' + attempt + ' 次才成功）' : ''));
+        return;
+      }
+      lastError = 'HTTP ' + code + '：' + res.getContentText().slice(0, 200);
+      if (code < 500 && code !== 429) break;  // 金鑰錯、找不到專案這類問題，重試也沒用
+    } catch (e) {
+      lastError = String(e);  // 連不上 GitHub（無法開啟網址、逾時）
+    }
+    console.warn('第 ' + attempt + ' 次失敗：' + lastError);
+    if (attempt < 3) Utilities.sleep(20000);
   }
-  console.log('已請 GitHub 更新電量');
+  // 丟出錯誤，讓 Apps Script 的「執行項目」與失敗通知信看得到
+  throw new Error('啟動失敗：' + lastError);
 }
 
 /**

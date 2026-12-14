@@ -166,23 +166,27 @@ class Jamf:
                 body = ""
             return f"HTTP {e.code}" + (f"：{body}" if body else "") + ("（Jamf 帳號沒有重新開機的權限）" if e.code in (401, 403) else "")
 
-        try:
-            if want:
-                send(want)
-            return len(want), (f"{missing} 台查不到 managementId" if missing else "")
-        except urllib.error.HTTPError as e:
-            first = why(e)
-            if e.code in (401, 403):
-                return 0, first
-        ok, bad = 0, []
-        for i in want:
+        ok, bad, first, retry = 0, [], "", []
+        for k in range(0, len(want), 100):  # 全校四五百台，一次 100 台分批送
+            batch = want[k:k + 100]
+            try:
+                send(batch)
+                ok += len(batch)
+            except urllib.error.HTTPError as e:
+                first = first or why(e)
+                if e.code in (401, 403):
+                    return 0, first
+                retry += batch
+        if not retry:
+            return ok, (f"{missing} 台查不到 managementId" if missing else "")
+        for i in retry:
             try:
                 send([i])
                 ok += 1
             except urllib.error.HTTPError:
                 bad.append(i)
         name = {str(d["mobileDeviceId"]): (d.get("general") or {}).get("displayName") or "" for d in devs}
-        note = first if not ok else f"{len(bad)} 台送不出去：" + "、".join(name.get(i, i) for i in bad[:8])
+        note = first if not ok else (f"{len(bad)} 台送不出去：" + "、".join(name.get(i, i) for i in bad[:8]) if bad else "")
         if missing:
             note += f"；{missing} 台查不到 managementId"
         return ok, note
@@ -618,12 +622,16 @@ def write_step_summary(entries, now):
 
 def restart_targets(devs, now, last_restart):
     """大忠版：每天定時重新開機（關掉開著的影片、沒結束的課堂）。
-    config.json 的 restart：{"at": "18:00", "carts": ["K"]}。在 at 之後 40 分鐘內的第一輪送一次，一天只送一次；
-    其他時間就算有人手動觸發執行，也不會送。回傳要重開的 id 清單（逗號分隔），這輪不送就回傳 None。"""
+    config.json 的 restart：{"at": "18:00", "carts": ["*"]}。在 at 之後 40 分鐘內的第一輪送一次，一天只送一次；
+    其他時間就算有人手動觸發執行，也不會送。回傳要重開的 id 清單（逗號分隔），這輪不送就回傳 None。
+    carts 寫 "*" 代表全部平板。超過 skipAsleepHours 沒連線的不送：指令會在 Jamf 排隊，
+    等它哪天上課時連上線才突然重開，反而干擾上課。"""
     rc = CFG.get("restart") or {}
     carts = {str(c).upper() for c in rc.get("carts") or []}
     if not rc.get("at") or not carts:
         return None
+    every = bool(carts & {"*", "ALL", "全部"})
+    asleep_h = float(rc.get("skipAsleepHours", (CFG.get("push") or {}).get("skipAsleepHours", 24)))
     h, m = (int(x) for x in str(rc["at"]).split(":"))
     local = now.astimezone(TPE)
     start = local.replace(hour=h, minute=m, second=0, microsecond=0)
@@ -637,9 +645,14 @@ def restart_targets(devs, now, last_restart):
         name = g.get("displayName") or ""
         if not g.get("managed") or is_excluded(name):
             continue
-        cart = classify((d.get("userAndLocation") or {}).get("username") or "", name)[0]
-        if str(cart).upper() in carts:  # 整車：學生機和放在車上的老師機都算
-            ids.append(str(d["mobileDeviceId"]))
+        if not every:
+            cart = classify((d.get("userAndLocation") or {}).get("username") or "", name)[0]
+            if str(cart).upper() not in carts:  # 整車：學生機和放在車上的老師機都算
+                continue
+        c = parse_time(g.get("lastContactDate"))
+        if asleep_h and c is not None and (now - c).total_seconds() > asleep_h * 3600:
+            continue  # 很久沒連線（沒電、不在車上），不排隊
+        ids.append(str(d["mobileDeviceId"]))
     return ",".join(ids)
 
 
@@ -803,11 +816,12 @@ def main():
         rids = restart_targets(devs, now, last_restart)
         if rids is not None:
             ids = rids.split(",") if rids else []
-            carts = "、".join((CFG.get("restart") or {}).get("carts") or [])
-            kind = f"重開機（{carts} 車）"
+            cl = [str(c) for c in (CFG.get("restart") or {}).get("carts") or []]
+            carts = "全部" if {"*", "ALL", "全部"} & {c.upper() for c in cl} else "、".join(cl) + " 車"
+            kind = f"重開機（{carts}）"
             try:
                 ok, note = jamf.restart(ids, devs) if ids else (0, "")
-                log(f"已請 {carts} 車 {ok}/{len(ids)} 台平板重新開機" + (f"（{note}）" if note else ""))
+                log(f"已請{carts} {ok}/{len(ids)} 台平板重新開機" + (f"（{note}）" if note else ""))
                 if ok or not ids:
                     last_restart = now
                     entry = {"at": iso(now), "kind": kind, "sent": ok}
@@ -821,7 +835,7 @@ def main():
                 push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 HTTP {e.code}"})
             except Exception as e:
                 log("送出重新開機指令失敗：", type(e).__name__)
-                push_log.append({"at": iso(now), "kind": f"重開機（{carts} 車）", "sent": 0, "error": f"送出失敗 {type(e).__name__}"})
+                push_log.append({"at": iso(now), "kind": kind, "sent": 0, "error": f"送出失敗 {type(e).__name__}"})
     finally:
         jamf.logout()
 
